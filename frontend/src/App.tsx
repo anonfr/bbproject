@@ -7,7 +7,7 @@ import { LiveLiqTape } from "./components/LiveLiqTape";
 import { PriceClusterChart, type ChartInterval } from "./components/PriceClusterChart";
 import { ScoreBreakdownCard } from "./components/ScoreBreakdownCard";
 import { SqueezeScanner } from "./components/SqueezeScanner";
-import { TopNav } from "./components/TopNav";
+import { TopNav, type WorkspaceTab } from "./components/TopNav";
 import { useLiveStream } from "./hooks/useLiveStream";
 import type { AiStrategistThesis, AssetDetailResponse, EventBacktestResult } from "./types/market";
 
@@ -15,6 +15,7 @@ export default function App() {
   const { scanner, liquidations, wsConnected, refreshScanner } = useLiveStream();
   const [selectedBase, setSelectedBase] = useState<string>("BTC");
   const [interval, setInterval] = useState<ChartInterval>("1h");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
   const [chartExpanded, setChartExpanded] = useState(false);
   const [detail, setDetail] = useState<AssetDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -110,91 +111,142 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#06090f] text-slate-100 flex flex-col">
+    <div className="min-h-screen text-zinc-100 flex flex-col">
       <TopNav
         scanner={scanner}
         liquidations={liquidations}
         wsConnected={wsConnected}
-        interval={interval}
-        onIntervalChange={setInterval}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
         onSelectBase={handleSelectBase}
         onRefresh={handleForceRefresh}
         refreshing={refreshing}
       />
 
-      <main className="flex-1 p-3 lg:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 max-w-[1920px] w-full mx-auto">
-        <div className="lg:col-span-3 xl:col-span-2 lg:h-[calc(100vh-80px)] lg:sticky lg:top-[66px]">
+      <main className="flex-1 p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 max-w-[1920px] w-full mx-auto">
+        <div className="lg:col-span-3 xl:col-span-2 lg:h-[calc(100vh-104px)] lg:sticky lg:top-[80px]">
           <SqueezeScanner rows={scanner} selectedBase={selectedBase} onSelect={handleSelectBase} />
         </div>
 
-        <div className="lg:col-span-9 xl:col-span-10 space-y-3.5">
+        <div className="lg:col-span-9 xl:col-span-10 space-y-4">
           {detail ? (
             <>
               <ScoreBreakdownCard detail={detail} />
 
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
-                <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-8 2xl:col-span-9"}>
-                  <PriceClusterChart
-                    symbol={detail.symbol}
-                    interval={interval}
-                    onIntervalChange={setInterval}
-                    candles={detail.candles}
-                    clusters={detail.clusters}
-                    expanded={chartExpanded}
-                    onToggleExpand={() => setChartExpanded((v) => !v)}
-                  />
-                </div>
-                <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-4 2xl:col-span-3"}>
-                  <LiquidationHeatmapPanel
-                    currentPrice={detail.features.price}
-                    clusters={detail.clusters}
-                    orderbook={detail.orderbook}
-                  />
-                </div>
+              {/* Mobile tab bar */}
+              <div className="flex md:hidden items-center p-1 rounded-xl framer-card text-xs">
+                {(
+                  [
+                    ["terminal", "Chart & Ladder"],
+                    ["intelligence", "AI & Backtest"],
+                    ["orderflow", "Venues & Tape"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    onClick={() => setActiveTab(id)}
+                    className={`flex-1 py-1.5 rounded-lg font-medium transition cursor-pointer ${
+                      activeTab === id ? "bg-white/[0.1] text-white" : "text-zinc-400"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
-                <div className="xl:col-span-6">
-                  <AiStrategistPanel
-                    thesis={thesis}
-                    loading={aiLoading}
-                    onRunAnalysis={() => runAiAnalysis(selectedBase)}
-                  />
-                </div>
-                <div className="xl:col-span-6">
-                  <EventBacktestCard
-                    backtest={backtest}
-                    loading={btLoading}
-                    direction={btDir}
-                    threshold={btThreshold}
-                    onDirectionChange={setBtDir}
-                    onThresholdChange={setBtThreshold}
-                  />
-                </div>
-              </div>
+              {activeTab === "terminal" && (
+                <>
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                    <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-8 2xl:col-span-9"}>
+                      <PriceClusterChart
+                        symbol={detail.symbol}
+                        interval={interval}
+                        onIntervalChange={setInterval}
+                        candles={detail.candles}
+                        clusters={detail.clusters}
+                        loading={detailLoading}
+                        expanded={chartExpanded}
+                        onToggleExpand={() => setChartExpanded((v) => !v)}
+                      />
+                    </div>
+                    <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-4 2xl:col-span-3"}>
+                      <LiquidationHeatmapPanel
+                        currentPrice={detail.features.price}
+                        interval={interval}
+                        clusters={detail.clusters}
+                        orderbook={detail.orderbook}
+                      />
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
-                <div className="xl:col-span-7">
-                  <CrossVenueMatrix
-                    venues={detail.venues}
-                    dispersionBps={detail.features.funding_dispersion_bps}
-                    avgBasisBps={detail.features.avg_basis_bps}
-                  />
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                    <div className="xl:col-span-6">
+                      <AiStrategistPanel
+                        thesis={thesis}
+                        loading={aiLoading}
+                        onRunAnalysis={() => runAiAnalysis(selectedBase)}
+                      />
+                    </div>
+                    <div className="xl:col-span-6">
+                      <EventBacktestCard
+                        backtest={backtest}
+                        loading={btLoading}
+                        direction={btDir}
+                        threshold={btThreshold}
+                        onDirectionChange={setBtDir}
+                        onThresholdChange={setBtThreshold}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {activeTab === "intelligence" && (
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                  <div className="xl:col-span-6">
+                    <AiStrategistPanel
+                      thesis={thesis}
+                      loading={aiLoading}
+                      onRunAnalysis={() => runAiAnalysis(selectedBase)}
+                    />
+                  </div>
+                  <div className="xl:col-span-6">
+                    <EventBacktestCard
+                      backtest={backtest}
+                      loading={btLoading}
+                      direction={btDir}
+                      threshold={btThreshold}
+                      onDirectionChange={setBtDir}
+                      onThresholdChange={setBtThreshold}
+                    />
+                  </div>
                 </div>
-                <div className="xl:col-span-5">
-                  <LiveLiqTape
-                    events={liquidations}
-                    selectedBase={selectedBase}
-                    onSelectBase={handleSelectBase}
-                  />
+              )}
+
+              {(activeTab === "orderflow" || activeTab === "terminal") && (
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                  <div className="xl:col-span-7">
+                    <CrossVenueMatrix
+                      venues={detail.venues}
+                      dispersionBps={detail.features.funding_dispersion_bps}
+                      avgBasisBps={detail.features.avg_basis_bps}
+                    />
+                  </div>
+                  <div className="xl:col-span-5">
+                    <LiveLiqTape
+                      events={liquidations}
+                      selectedBase={selectedBase}
+                      onSelectBase={handleSelectBase}
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
             </>
           ) : (
-            <div className="bg-[#0a0e16] border border-slate-800/80 rounded-xl p-12 text-center text-sm text-slate-400">
+            <div className="framer-card rounded-2xl p-14 text-center text-sm text-zinc-400">
               {detailLoading
-                ? `Loading 4-venue derivatives microstructure for ${selectedBase}...`
-                : "Initializing SqueezeRadar AI..."}
+                ? `Loading 4-venue microstructure for ${selectedBase}...`
+                : "Initializing SqueezeRadar..."}
             </div>
           )}
         </div>

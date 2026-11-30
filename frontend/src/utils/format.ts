@@ -25,21 +25,49 @@ export function formatPct(val: number | null | undefined, digits = 2): string {
   return `${val > 0 ? "+" : ""}${val.toFixed(digits)}%`;
 }
 
-export function regimeBadge(regime: DerivativesRegime): { label: string; cls: string } {
+export function regimeBadge(regime: DerivativesRegime): { label: string; cls: string; dot: string } {
   switch (regime) {
     case "TRAPPED_SHORTS":
-      return { label: "TRAPPED SHORTS", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40" };
+      return {
+        label: "Trapped Shorts",
+        cls: "bg-[#00E599]/10 text-[#00E599] border-[#00E599]/25",
+        dot: "bg-[#00E599]",
+      };
     case "SHORT_COVER_RALLY":
-      return { label: "SHORT COVERING", cls: "bg-teal-500/15 text-teal-300 border-teal-500/40" };
+      return {
+        label: "Short Covering",
+        cls: "bg-teal-400/10 text-teal-300 border-teal-400/25",
+        dot: "bg-teal-300",
+      };
     case "CROWDED_LONGS":
-      return { label: "CROWDED LONGS", cls: "bg-rose-500/15 text-rose-300 border-rose-500/40" };
+      return {
+        label: "Crowded Longs",
+        cls: "bg-[#FF4D6D]/10 text-[#FF4D6D] border-[#FF4D6D]/25",
+        dot: "bg-[#FF4D6D]",
+      };
     case "LONG_FLUSH":
-      return { label: "LONG FLUSH", cls: "bg-amber-500/15 text-amber-300 border-amber-500/40" };
+      return {
+        label: "Long Flush",
+        cls: "bg-amber-400/10 text-amber-300 border-amber-400/25",
+        dot: "bg-amber-300",
+      };
     case "ORGANIC_UPTREND":
-      return { label: "ORGANIC UP", cls: "bg-sky-500/15 text-sky-300 border-sky-500/40" };
+      return {
+        label: "Organic Up",
+        cls: "bg-sky-400/10 text-sky-300 border-sky-400/25",
+        dot: "bg-sky-300",
+      };
     case "ORGANIC_DOWNTREND":
-      return { label: "ORGANIC DOWN", cls: "bg-orange-500/15 text-orange-300 border-orange-500/40" };
+      return {
+        label: "Organic Down",
+        cls: "bg-orange-400/10 text-orange-300 border-orange-400/25",
+        dot: "bg-orange-300",
+      };
     default:
-      return { label: "BALANCED", cls: "bg-slate-700/40 text-slate-300 border-slate-600/50" };
+      return {
+        label: "Balanced",
+        cls: "bg-white/[0.04] text-zinc-400 border-white/[0.08]",
+        dot: "bg-zinc-500",
+      };
   }
 }
