@@ -21,26 +21,14 @@ class Settings(BaseSettings):
     scanner_refresh_seconds: int = 20
     http_timeout_seconds: float = 8.0
 
-    # Tracked high-liquidity perpetual universe (normalized base ticker)
+    # Tracked high-liquidity perpetual universe (53 verified liquid contracts)
     universe: list[str] = [
-        "BTC",
-        "ETH",
-        "SOL",
-        "XRP",
-        "DOGE",
-        "SUI",
-        "AVAX",
-        "LINK",
-        "ADA",
-        "NEAR",
-        "APT",
-        "ARB",
-        "OP",
-        "INJ",
-        "TIA",
-        "WIF",
-        "PEPE",
-        "SEI",
+        "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "SUI", "AVAX", "LINK", "ADA",
+        "NEAR", "APT", "ARB", "OP", "INJ", "TIA", "WIF", "PEPE", "SEI", "LTC",
+        "BCH", "DOT", "UNI", "AAVE", "ATOM", "FIL", "RENDER", "FET", "TAO", "ENA",
+        "ONDO", "JUP", "WLD", "STRK", "PENDLE", "STX", "IMX", "BONK", "FLOKI", "SHIB",
+        "TRX", "HYPE", "ORDI", "RUNE", "GALA", "EIGEN", "VIRTUAL", "KAS", "CRV",
+        "PENGU", "POPCAT", "DYDX", "PNUT",
     ]
 
 

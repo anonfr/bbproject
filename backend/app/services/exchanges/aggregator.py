@@ -139,7 +139,7 @@ class MarketAggregator:
         hl = hl_res if isinstance(hl_res, dict) else {}
 
         # Fetch lightweight 15m klines + OI history + L/S for all symbols concurrently (bounded semaphore)
-        sem = asyncio.Semaphore(6)
+        sem = asyncio.Semaphore(12)
 
         async def _score_base(base: str) -> ScannerRow | None:
             venues: list[VenueSnapshot] = []
@@ -237,27 +237,38 @@ class MarketAggregator:
             if venues:
                 self.venue_map[b] = venues
 
-        candles_res, oi_res, fund_res, ls_res, ob_res = await asyncio.gather(
-            self.binance.fetch_klines(b, interval=interval, limit=200),
-            self.binance.fetch_oi_history(b, period=interval if interval in ("15m", "1h", "4h") else "15m", limit=96),
-            self.binance.fetch_funding_history(b, limit=60),
+        oi_period = "15m"
+        chart_req = self.binance.fetch_klines(b, interval=interval, limit=1000)
+        feat_candles_req = (
+            self.binance.fetch_klines(b, interval="15m", limit=110)
+            if interval != "15m"
+            else asyncio.sleep(0, result=None)
+        )
+        candles_res, feat_candles_res, oi_res, fund_res, ls_res, ob_res = await asyncio.gather(
+            chart_req,
+            feat_candles_req,
+            self.binance.fetch_oi_history(b, period=oi_period, limit=96),
+            self.binance.fetch_funding_history(b, limit=80),
             self.binance.fetch_long_short_ratios(b, period="15m", limit=48),
             self.binance.fetch_orderbook(b, limit=500),
             return_exceptions=True,
         )
 
         candles = candles_res if isinstance(candles_res, list) else []
+        feat_candles = (
+            feat_candles_res if isinstance(feat_candles_res, list) and feat_candles_res else candles
+        )
         oi_hist = oi_res if isinstance(oi_res, list) else []
         fund_hist = fund_res if isinstance(fund_res, list) else []
         ls_ratios = ls_res if isinstance(ls_res, dict) else {}
         ob_raw = ob_res if isinstance(ob_res, dict) else None
 
-        price = candles[-1].close if candles else (venues[0].mark_price if venues else 0.0)
+        price = feat_candles[-1].close if feat_candles else (venues[0].mark_price if venues else 0.0)
         total_oi = sum(v.open_interest_usd for v in venues) or (oi_hist[-1]["oi_usd"] if oi_hist else 1.0)
 
-        clusters = estimate_liquidation_clusters(candles, price, total_oi, oi_hist, price_range_pct=0.14, num_bins=56)
+        clusters = estimate_liquidation_clusters(candles, price, total_oi, oi_hist, price_range_pct=0.16, num_bins=56)
         ob_summary = summarize_orderbook(ob_raw, price)
-        features = extract_quant_features(venues, candles, oi_hist, fund_hist, ls_ratios, clusters)
+        features = extract_quant_features(venues, feat_candles, oi_hist, fund_hist, ls_ratios, clusters)
         short_score, long_score, brk_short, brk_long = compute_squeeze_scores(features, ob_summary)
 
         if short_score >= long_score + 6.0 and short_score >= 32.0:

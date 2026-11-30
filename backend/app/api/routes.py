@@ -44,7 +44,7 @@ async def get_recent_liquidations(request: Request, base: str | None = None, lim
 async def get_asset_detail(
     request: Request,
     base: str,
-    interval: str = Query("15m", pattern="^(15m|1h|4h)$"),
+    interval: str = Query("15m", pattern="^(15m|1h|4h|1d)$"),
 ) -> AssetDetailResponse:
     agg = request.app.state.aggregator
     return await agg.get_asset_detail(base, interval=interval)

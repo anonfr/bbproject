@@ -38,7 +38,7 @@ def estimate_liquidation_clusters(
     if not candles or current_price <= 0 or total_oi_usd <= 0:
         return []
 
-    bars = candles[-180:]
+    bars = candles[-300:]
     n = len(bars)
 
     # Map OI delta weights if available

@@ -4,7 +4,7 @@ import { CrossVenueMatrix } from "./components/CrossVenueMatrix";
 import { EventBacktestCard } from "./components/EventBacktestCard";
 import { LiquidationHeatmapPanel } from "./components/LiquidationHeatmapPanel";
 import { LiveLiqTape } from "./components/LiveLiqTape";
-import { PriceClusterChart } from "./components/PriceClusterChart";
+import { PriceClusterChart, type ChartInterval } from "./components/PriceClusterChart";
 import { ScoreBreakdownCard } from "./components/ScoreBreakdownCard";
 import { SqueezeScanner } from "./components/SqueezeScanner";
 import { TopNav } from "./components/TopNav";
@@ -14,7 +14,8 @@ import type { AiStrategistThesis, AssetDetailResponse, EventBacktestResult } fro
 export default function App() {
   const { scanner, liquidations, wsConnected, refreshScanner } = useLiveStream();
   const [selectedBase, setSelectedBase] = useState<string>("BTC");
-  const [interval, setInterval] = useState<"15m" | "1h" | "4h">("15m");
+  const [interval, setInterval] = useState<ChartInterval>("1h");
+  const [chartExpanded, setChartExpanded] = useState(false);
   const [detail, setDetail] = useState<AssetDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -27,7 +28,6 @@ export default function App() {
   const [aiLoading, setAiLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Auto-select top squeeze opportunity on initial scanner arrival
   const [didAutoSelect, setDidAutoSelect] = useState(false);
   useEffect(() => {
     if (!didAutoSelect && scanner.length > 0) {
@@ -38,7 +38,6 @@ export default function App() {
     }
   }, [scanner, didAutoSelect]);
 
-  // Fetch deep asset detail
   useEffect(() => {
     let cancelled = false;
     const loadDetail = async () => {
@@ -59,7 +58,6 @@ export default function App() {
     };
   }, [selectedBase, interval]);
 
-  // Fetch event backtest whenever coin/direction/threshold changes
   useEffect(() => {
     let cancelled = false;
     const loadBt = async () => {
@@ -81,7 +79,6 @@ export default function App() {
     };
   }, [selectedBase, btDir, btThreshold]);
 
-  // Generate AI thesis automatically on coin change
   const runAiAnalysis = useCallback(async (base: string) => {
     setAiLoading(true);
     try {
@@ -113,7 +110,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#070a0f] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#06090f] text-slate-100 flex flex-col">
       <TopNav
         scanner={scanner}
         liquidations={liquidations}
@@ -125,27 +122,29 @@ export default function App() {
         refreshing={refreshing}
       />
 
-      <main className="flex-1 p-3 lg:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 max-w-[1760px] w-full mx-auto">
-        {/* Left: Live 18-Coin Squeeze Scanner */}
-        <div className="lg:col-span-3 lg:h-[calc(100vh-84px)] lg:sticky lg:top-[68px]">
+      <main className="flex-1 p-3 lg:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 max-w-[1920px] w-full mx-auto">
+        <div className="lg:col-span-3 xl:col-span-2 lg:h-[calc(100vh-80px)] lg:sticky lg:top-[66px]">
           <SqueezeScanner rows={scanner} selectedBase={selectedBase} onSelect={handleSelectBase} />
         </div>
 
-        {/* Center/Right Workspace */}
-        <div className="lg:col-span-9 space-y-3.5">
+        <div className="lg:col-span-9 xl:col-span-10 space-y-3.5">
           {detail ? (
             <>
               <ScoreBreakdownCard detail={detail} />
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
-                <div className="xl:col-span-8">
+                <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-8 2xl:col-span-9"}>
                   <PriceClusterChart
                     symbol={detail.symbol}
+                    interval={interval}
+                    onIntervalChange={setInterval}
                     candles={detail.candles}
                     clusters={detail.clusters}
+                    expanded={chartExpanded}
+                    onToggleExpand={() => setChartExpanded((v) => !v)}
                   />
                 </div>
-                <div className="xl:col-span-4">
+                <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-4 2xl:col-span-3"}>
                   <LiquidationHeatmapPanel
                     currentPrice={detail.features.price}
                     clusters={detail.clusters}
@@ -154,20 +153,25 @@ export default function App() {
                 </div>
               </div>
 
-              <AiStrategistPanel
-                thesis={thesis}
-                loading={aiLoading}
-                onRunAnalysis={() => runAiAnalysis(selectedBase)}
-              />
-
-              <EventBacktestCard
-                backtest={backtest}
-                loading={btLoading}
-                direction={btDir}
-                threshold={btThreshold}
-                onDirectionChange={setBtDir}
-                onThresholdChange={setBtThreshold}
-              />
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+                <div className="xl:col-span-6">
+                  <AiStrategistPanel
+                    thesis={thesis}
+                    loading={aiLoading}
+                    onRunAnalysis={() => runAiAnalysis(selectedBase)}
+                  />
+                </div>
+                <div className="xl:col-span-6">
+                  <EventBacktestCard
+                    backtest={backtest}
+                    loading={btLoading}
+                    direction={btDir}
+                    threshold={btThreshold}
+                    onDirectionChange={setBtDir}
+                    onThresholdChange={setBtThreshold}
+                  />
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
                 <div className="xl:col-span-7">
@@ -187,7 +191,7 @@ export default function App() {
               </div>
             </>
           ) : (
-            <div className="bg-[#0b0f17] border border-slate-800/80 rounded-xl p-12 text-center text-sm text-slate-400">
+            <div className="bg-[#0a0e16] border border-slate-800/80 rounded-xl p-12 text-center text-sm text-slate-400">
               {detailLoading
                 ? `Loading 4-venue derivatives microstructure for ${selectedBase}...`
                 : "Initializing SqueezeRadar AI..."}
