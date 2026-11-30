@@ -1,0 +1,236 @@
+"""Binance Futures async REST + live liquidation WebSocket adapter."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from typing import Callable, Awaitable
+
+import httpx
+import websockets
+
+from app.models.schemas import CandleBar, LiveLiquidationEvent, VenueSnapshot
+from app.services.exchanges.symbols import base_from_venue_symbol, get_spec
+
+logger = logging.getLogger(__name__)
+
+BINANCE_FAPI = "https://fapi.binance.com"
+BINANCE_WS = "wss://fstream.binance.com/stream?streams=!forceOrder@arr"
+
+
+class BinanceFuturesClient:
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
+
+    async def fetch_all_market_snapshots(self, bases: list[str]) -> dict[str, VenueSnapshot]:
+        """Fetch 24h ticker + premiumIndex (mark/index/funding) for all universe symbols in 2 batch calls."""
+        ticker_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr")
+        prem_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
+        ticker_res, prem_res = await asyncio.gather(ticker_req, prem_req, return_exceptions=True)
+
+        tickers: dict[str, dict] = {}
+        prems: dict[str, dict] = {}
+        if isinstance(ticker_res, httpx.Response) and ticker_res.status_code == 200:
+            tickers = {item["symbol"]: item for item in ticker_res.json()}
+        if isinstance(prem_res, httpx.Response) and prem_res.status_code == 200:
+            prems = {item["symbol"]: item for item in prem_res.json()}
+
+        # Fetch live open interest per symbol concurrently (lightweight endpoint)
+        async def _get_oi(base: str) -> tuple[str, float | None]:
+            spec = get_spec(base)
+            try:
+                r = await self.client.get(
+                    f"{BINANCE_FAPI}/fapi/v1/openInterest",
+                    params={"symbol": spec.binance},
+                )
+                if r.status_code == 200:
+                    return base, float(r.json()["openInterest"])
+            except Exception:
+                pass
+            return base, None
+
+        oi_results = await asyncio.gather(*[_get_oi(b) for b in bases])
+        oi_map = dict(oi_results)
+
+        out: dict[str, VenueSnapshot] = {}
+        for base in bases:
+            spec = get_spec(base)
+            t = tickers.get(spec.binance)
+            p = prems.get(spec.binance)
+            if not t or not p:
+                continue
+            mark_raw = float(p.get("markPrice", 0) or 0)
+            index_raw = float(p.get("indexPrice", 0) or 0)
+            if mark_raw <= 0:
+                continue
+            mark = mark_raw / spec.binance_scale
+            index = (index_raw / spec.binance_scale) if index_raw > 0 else mark
+            funding_8h_pct = float(p.get("lastFundingRate", 0) or 0) * 100.0
+            oi_contracts = oi_map.get(base)
+            oi_usd = (oi_contracts * mark_raw) if oi_contracts is not None else 0.0
+            vol_usd = float(t.get("quoteVolume", 0) or 0)
+            basis_bps = ((mark - index) / index) * 10_000.0 if index > 0 else 0.0
+
+            out[base] = VenueSnapshot(
+                venue="binance",
+                symbol=spec.binance,
+                mark_price=mark,
+                index_price=index,
+                funding_rate_8h_pct=round(funding_8h_pct, 5),
+                open_interest_usd=oi_usd,
+                volume_24h_usd=vol_usd,
+                basis_bps=round(basis_bps, 2),
+            )
+        return out
+
+    async def fetch_klines(self, base: str, interval: str = "15m", limit: int = 200) -> list[CandleBar]:
+        spec = get_spec(base)
+        r = await self.client.get(
+            f"{BINANCE_FAPI}/fapi/v1/klines",
+            params={"symbol": spec.binance, "interval": interval, "limit": limit},
+        )
+        r.raise_for_status()
+        bars: list[CandleBar] = []
+        cum_cvd = 0.0
+        for row in r.json():
+            vol = float(row[5])
+            taker_buy = float(row[9])
+            taker_sell = max(0.0, vol - taker_buy)
+            delta_usd = (taker_buy - taker_sell) * (float(row[4]) / spec.binance_scale) * spec.binance_scale
+            cum_cvd += delta_usd
+            bars.append(
+                CandleBar(
+                    time=int(row[0] // 1000),
+                    open=float(row[1]) / spec.binance_scale,
+                    high=float(row[2]) / spec.binance_scale,
+                    low=float(row[3]) / spec.binance_scale,
+                    close=float(row[4]) / spec.binance_scale,
+                    volume=vol * (float(row[4]) / spec.binance_scale) * spec.binance_scale,
+                    taker_buy_volume=taker_buy * (float(row[4]) / spec.binance_scale) * spec.binance_scale,
+                    cvd_delta=delta_usd,
+                )
+            )
+        return bars
+
+    async def fetch_oi_history(self, base: str, period: str = "15m", limit: int = 96) -> list[dict]:
+        spec = get_spec(base)
+        r = await self.client.get(
+            f"{BINANCE_FAPI}/futures/data/openInterestHist",
+            params={"symbol": spec.binance, "period": period, "limit": limit},
+        )
+        if r.status_code != 200:
+            return []
+        return [
+            {
+                "time": int(item["timestamp"] // 1000),
+                "oi_contracts": float(item["sumOpenInterest"]),
+                "oi_usd": float(item["sumOpenInterestValue"]),
+            }
+            for item in r.json()
+        ]
+
+    async def fetch_funding_history(self, base: str, limit: int = 60) -> list[dict]:
+        spec = get_spec(base)
+        r = await self.client.get(
+            f"{BINANCE_FAPI}/fapi/v1/fundingRate",
+            params={"symbol": spec.binance, "limit": limit},
+        )
+        if r.status_code != 200:
+            return []
+        return [
+            {
+                "time": int(item["fundingTime"] // 1000),
+                "funding_pct": float(item["fundingRate"]) * 100.0,
+            }
+            for item in r.json()
+        ]
+
+    async def fetch_long_short_ratios(self, base: str, period: str = "15m", limit: int = 48) -> dict:
+        spec = get_spec(base)
+        top_req = self.client.get(
+            f"{BINANCE_FAPI}/futures/data/topLongShortPositionRatio",
+            params={"symbol": spec.binance, "period": period, "limit": limit},
+        )
+        glob_req = self.client.get(
+            f"{BINANCE_FAPI}/futures/data/globalLongShortAccountRatio",
+            params={"symbol": spec.binance, "period": period, "limit": limit},
+        )
+        taker_req = self.client.get(
+            f"{BINANCE_FAPI}/futures/data/takerlongshortRatio",
+            params={"symbol": spec.binance, "period": period, "limit": limit},
+        )
+        top_r, glob_r, taker_r = await asyncio.gather(top_req, glob_req, taker_req, return_exceptions=True)
+
+        top_list = top_r.json() if isinstance(top_r, httpx.Response) and top_r.status_code == 200 else []
+        glob_list = glob_r.json() if isinstance(glob_r, httpx.Response) and glob_r.status_code == 200 else []
+        taker_list = taker_r.json() if isinstance(taker_r, httpx.Response) and taker_r.status_code == 200 else []
+        return {
+            "top": top_list,
+            "global": glob_list,
+            "taker": taker_list,
+        }
+
+    async def fetch_orderbook(self, base: str, limit: int = 500) -> dict:
+        spec = get_spec(base)
+        r = await self.client.get(
+            f"{BINANCE_FAPI}/fapi/v1/depth",
+            params={"symbol": spec.binance, "limit": limit},
+        )
+        r.raise_for_status()
+        data = r.json()
+        bids = [[float(p) / spec.binance_scale, float(q) * spec.binance_scale] for p, q in data.get("bids", [])]
+        asks = [[float(p) / spec.binance_scale, float(q) * spec.binance_scale] for p, q in data.get("asks", [])]
+        return {"bids": bids, "asks": asks}
+
+
+async def stream_binance_liquidations(
+    on_event: Callable[[LiveLiquidationEvent], Awaitable[None]],
+    stop_event: asyncio.Event,
+) -> None:
+    """Connect to Binance Futures !forceOrder@arr stream with automatic exponential backoff."""
+    backoff = 1.0
+    while not stop_event.is_set():
+        try:
+            async with websockets.connect(BINANCE_WS, ping_interval=20, ping_timeout=20) as ws:
+                backoff = 1.0
+                logger.info("Connected to Binance liquidation WebSocket")
+                async for raw in ws:
+                    if stop_event.is_set():
+                        break
+                    msg = json.loads(raw)
+                    order = msg.get("data", {}).get("o")
+                    if not order:
+                        continue
+                    sym = order.get("s", "")
+                    base = base_from_venue_symbol(sym)
+                    if not base:
+                        continue
+                    spec = get_spec(base)
+                    price = float(order.get("ap") or order.get("p") or 0)
+                    qty = float(order.get("q") or 0)
+                    notional = price * qty
+                    norm_price = price / spec.binance_scale
+                    # Binance forceOrder side: BUY means a short position was liquidated (forced buyback)
+                    # SELL means a long position was liquidated (forced sell)
+                    liq_side = "SHORT_LIQ" if order.get("S") == "BUY" else "LONG_LIQ"
+                    ts = int(order.get("T") or msg.get("data", {}).get("E") or 0)
+                    evt = LiveLiquidationEvent(
+                        id=f"bn-{sym}-{ts}-{notional:.0f}",
+                        venue="binance",
+                        symbol=sym,
+                        base=base,
+                        side=liq_side,
+                        price=norm_price,
+                        qty=qty,
+                        notional_usd=round(notional, 2),
+                        timestamp_ms=ts,
+                        is_whale=notional >= 100_000.0,
+                    )
+                    await on_event(evt)
+        except Exception as exc:
+            if stop_event.is_set():
+                break
+            logger.warning("Binance WS disconnected (%s), reconnecting in %.1fs", exc, backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2.0, 30.0)

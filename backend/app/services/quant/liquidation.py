@@ -1,0 +1,175 @@
+"""Leverage-weighted Liquidation Cluster & Swept-Liquidity Decay Estimator."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from app.models.schemas import CandleBar, LiquidationCluster
+
+
+# Maintenance margin assumption (~0.4% on major perp tiers) and typical leverage weight distribution
+MAINT_MARGIN = 0.004
+LEVERAGE_TIERS: list[tuple[int, float, str]] = [
+    (100, 0.14, "100x"),
+    (50, 0.24, "50x"),
+    (25, 0.28, "25x"),
+    (20, 0.20, "20x"),
+    (10, 0.14, "10x"),
+]
+
+
+def estimate_liquidation_clusters(
+    candles: list[CandleBar],
+    current_price: float,
+    total_oi_usd: float,
+    oi_history: list[dict] | None = None,
+    price_range_pct: float = 0.14,
+    num_bins: int = 56,
+) -> list[LiquidationCluster]:
+    """Estimate active untouched liquidation clusters above (shorts) and below (longs) price.
+
+    Methodology:
+    1. Anchor entry pockets to recent candles weighted by volume * OI-expansion impulse (when OI history aligns).
+    2. Project 10x/20x/25x/50x/100x liquidation prices above and below each entry node.
+    3. Apply Swept-Liquidity Decay: if any subsequent bar already traded past a projected liquidation level,
+       those positions have mostly been liquidated/closed, so their remaining density decays sharply.
+    4. Aggregate surviving density into price buckets around +/- price_range_pct of spot.
+    """
+    if not candles or current_price <= 0 or total_oi_usd <= 0:
+        return []
+
+    bars = candles[-180:]
+    n = len(bars)
+
+    # Map OI delta weights if available
+    oi_weight_by_ts: dict[int, float] = {}
+    if oi_history and len(oi_history) >= 2:
+        for i in range(1, len(oi_history)):
+            prev_oi = oi_history[i - 1].get("oi_usd", 0) or 1.0
+            cur_oi = oi_history[i].get("oi_usd", 0) or prev_oi
+            delta_pct = (cur_oi - prev_oi) / prev_oi
+            # Positive OI expansion indicates fresh trapped leverage entering at this bar
+            oi_weight_by_ts[int(oi_history[i]["time"])] = float(np.clip(1.0 + delta_pct * 40.0, 0.45, 2.5))
+
+    vols = np.array([max(b.volume, 1.0) for b in bars], dtype=float)
+    median_vol = float(np.median(vols)) or 1.0
+
+    # Precompute future running max(high) and min(low) for fast O(N) swept-level check
+    future_max_high = np.zeros(n, dtype=float)
+    future_min_low = np.zeros(n, dtype=float)
+    running_high = -1.0
+    running_low = float("inf")
+    for idx in range(n - 1, -1, -1):
+        running_high = max(running_high, bars[idx].high)
+        running_low = min(running_low, bars[idx].low)
+        future_max_high[idx] = running_high
+        future_min_low[idx] = running_low
+
+    min_px = current_price * (1.0 - price_range_pct)
+    max_px = current_price * (1.0 + price_range_pct)
+    bin_edges = np.linspace(min_px, max_px, num_bins + 1)
+    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+
+    short_bins = np.zeros(num_bins, dtype=float)
+    long_bins = np.zeros(num_bins, dtype=float)
+    short_fresh_num = np.zeros(num_bins, dtype=float)
+    long_fresh_num = np.zeros(num_bins, dtype=float)
+    short_lev_votes: list[dict[str, float]] = [{} for _ in range(num_bins)]
+    long_lev_votes: list[dict[str, float]] = [{} for _ in range(num_bins)]
+
+    # Recency decay: fresher bars carry higher active positioning probability
+    recency_weights = np.linspace(0.35, 1.35, n)
+
+    for i, bar in enumerate(bars[:-1]):  # exclude incomplete/last bar future check self-sweep
+        entry_px = (bar.high + bar.low + 2.0 * bar.close) / 4.0
+        vol_factor = float(np.clip(bar.volume / median_vol, 0.3, 3.0))
+        oi_factor = oi_weight_by_ts.get(bar.time, 1.0)
+        # Directional imbalance slightly tilts whether longs or shorts opened more aggressively
+        buy_ratio = (bar.taker_buy_volume / bar.volume) if bar.volume > 0 else 0.5
+        long_tilt = float(np.clip(0.75 + buy_ratio * 0.5, 0.65, 1.35))
+        short_tilt = float(np.clip(1.25 - buy_ratio * 0.5, 0.65, 1.35))
+
+        base_w = vol_factor * oi_factor * float(recency_weights[i])
+        post_max_high = future_max_high[i + 1]
+        post_min_low = future_min_low[i + 1]
+
+        for lev, lev_w, lev_label in LEVERAGE_TIERS:
+            move = max(0.005, (1.0 / lev) - MAINT_MARGIN)
+
+            # Short liquidation level (above entry)
+            short_liq_px = entry_px * (1.0 + move)
+            if current_price < short_liq_px <= max_px:
+                swept = post_max_high >= short_liq_px
+                decay = 0.10 if swept else 1.0
+                w = base_w * lev_w * short_tilt * decay
+                b_idx = int(np.searchsorted(bin_edges, short_liq_px, side="right") - 1)
+                if 0 <= b_idx < num_bins:
+                    short_bins[b_idx] += w
+                    short_fresh_num[b_idx] += w * (0.10 if swept else 1.0)
+                    short_lev_votes[b_idx][lev_label] = short_lev_votes[b_idx].get(lev_label, 0.0) + w
+
+            # Long liquidation level (below entry)
+            long_liq_px = entry_px * (1.0 - move)
+            if min_px <= long_liq_px < current_price:
+                swept = post_min_low <= long_liq_px
+                decay = 0.10 if swept else 1.0
+                w = base_w * lev_w * long_tilt * decay
+                b_idx = int(np.searchsorted(bin_edges, long_liq_px, side="right") - 1)
+                if 0 <= b_idx < num_bins:
+                    long_bins[b_idx] += w
+                    long_fresh_num[b_idx] += w * (0.10 if swept else 1.0)
+                    long_lev_votes[b_idx][lev_label] = long_lev_votes[b_idx].get(lev_label, 0.0) + w
+
+    # Scale cluster notional cleanly against real Open Interest (typically ~35% of OI sits within +-14% high-lev tiers)
+    raw_total = float(short_bins.sum() + long_bins.sum())
+    if raw_total <= 0:
+        return []
+
+    effective_liq_pool_usd = total_oi_usd * 0.36
+    max_bin = max(float(short_bins.max()), float(long_bins.max()), 1e-9)
+
+    clusters: list[LiquidationCluster] = []
+    for idx in range(num_bins):
+        px = float(bin_centers[idx])
+        dist_pct = ((px - current_price) / current_price) * 100.0
+
+        if short_bins[idx] > 0:
+            w = float(short_bins[idx])
+            usd = (w / raw_total) * effective_liq_pool_usd
+            intensity = float(np.clip(w / max_bin, 0.0, 1.0))
+            if intensity >= 0.08:
+                top_levs = sorted(short_lev_votes[idx].items(), key=lambda x: x[1], reverse=True)[:2]
+                lev_str = " / ".join(k for k, _ in top_levs)
+                clusters.append(
+                    LiquidationCluster(
+                        price=round(px, 6 if px < 1 else 4 if px < 100 else 2),
+                        side="short_liq",
+                        estimated_usd=round(usd, 0),
+                        intensity=round(intensity, 3),
+                        dominant_leverage=lev_str or "25x",
+                        distance_pct=round(dist_pct, 2),
+                        swept_decay=round(float(np.clip(short_fresh_num[idx] / w, 0.1, 1.0)), 2),
+                    )
+                )
+
+        if long_bins[idx] > 0:
+            w = float(long_bins[idx])
+            usd = (w / raw_total) * effective_liq_pool_usd
+            intensity = float(np.clip(w / max_bin, 0.0, 1.0))
+            if intensity >= 0.08:
+                top_levs = sorted(long_lev_votes[idx].items(), key=lambda x: x[1], reverse=True)[:2]
+                lev_str = " / ".join(k for k, _ in top_levs)
+                clusters.append(
+                    LiquidationCluster(
+                        price=round(px, 6 if px < 1 else 4 if px < 100 else 2),
+                        side="long_liq",
+                        estimated_usd=round(usd, 0),
+                        intensity=round(intensity, 3),
+                        dominant_leverage=lev_str or "25x",
+                        distance_pct=round(dist_pct, 2),
+                        swept_decay=round(float(np.clip(long_fresh_num[idx] / w, 0.1, 1.0)), 2),
+                    )
+                )
+
+    clusters.sort(key=lambda c: c.price)
+    return clusters
