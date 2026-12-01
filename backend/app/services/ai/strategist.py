@@ -254,7 +254,7 @@ async def _call_openai_compatible(
     detail: AssetDetailResponse,
     fallback: AiStrategistThesis,
     extra_headers: dict[str, str] | None = None,
-) -> AiStrategistThesis | None:
+) -> tuple[AiStrategistThesis | None, str | None]:
     headers = {"Content-Type": "application/json", **(extra_headers or {})}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -268,17 +268,25 @@ async def _call_openai_compatible(
     }
     if mode in ("openai", "deepseek", "groq"):
         payload["response_format"] = {"type": "json_object"}
+    last_err: str | None = None
     try:
         async with httpx.AsyncClient(timeout=18.0) as client:
-            r = await client.post(url, headers=headers, json=payload)
-            if r.status_code == 200:
-                txt = r.json()["choices"][0]["message"]["content"]
-                parsed = json.loads(_strip_json_fences(txt))
-                return _validated_llm_thesis(parsed, mode, detail, fallback)
-            logger.warning("%s strategist returned HTTP %s: %s", mode, r.status_code, r.text[:200])
+            for attempt in range(2):
+                r = await client.post(url, headers=headers, json=payload)
+                if r.status_code == 200:
+                    txt = r.json()["choices"][0]["message"]["content"]
+                    parsed = json.loads(_strip_json_fences(txt))
+                    return _validated_llm_thesis(parsed, mode, detail, fallback), None
+                last_err = f"{mode} ({model}) returned HTTP {r.status_code}"
+                logger.warning("%s strategist returned HTTP %s: %s", mode, r.status_code, r.text[:200])
+                if r.status_code in (429, 503) and attempt == 0:
+                    await asyncio.sleep(0.8)
+                    continue
+                break
     except Exception as exc:
+        last_err = f"{mode} error: {exc}"
         logger.warning("%s strategist failed, trying next provider: %s", mode, exc)
-    return None
+    return None, last_err
 
 
 async def _call_gemini(
@@ -410,7 +418,7 @@ async def generate_ai_thesis(
         if provider in provider_endpoints:
             url, key, model, extra_hdrs = provider_endpoints[provider]
             if provider == "ollama" or key:
-                res = await _call_openai_compatible(
+                res, err = await _call_openai_compatible(
                     mode=provider,
                     url=url,
                     api_key=key,
@@ -423,6 +431,8 @@ async def generate_ai_thesis(
                 )
                 if res is not None:
                     return res
+                if err:
+                    fallback.fallback_note = f"{err} — showing Quant Engine fallback"
         return fallback
 
     openai_providers: list[tuple[str, str, str | None, str, dict[str, str] | None]] = []
@@ -452,8 +462,9 @@ async def generate_ai_thesis(
         base = settings.ollama_base_url.rstrip("/")
         openai_providers.append(("ollama", f"{base}/chat/completions", None, settings.ollama_model, None))
 
+    last_err: str | None = None
     for mode, url, key, model, extra_hdrs in openai_providers:
-        res = await _call_openai_compatible(
+        res, err = await _call_openai_compatible(
             mode=mode,
             url=url,
             api_key=key,
@@ -466,6 +477,7 @@ async def generate_ai_thesis(
         )
         if res is not None:
             return res
+        last_err = err or last_err
 
     if settings.gemini_api_key:
         res, err = await _call_gemini(
@@ -478,7 +490,8 @@ async def generate_ai_thesis(
         )
         if res is not None:
             return res
-        if err:
-            fallback.fallback_note = f"{err} — showing Quant Engine fallback"
+        last_err = err or last_err
 
+    if last_err:
+        fallback.fallback_note = f"{last_err} — showing Quant Engine fallback"
     return fallback

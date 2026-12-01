@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AiStrategistPanel } from "./components/AiStrategistPanel";
 import { CrossVenueMatrix } from "./components/CrossVenueMatrix";
 import { EventBacktestCard } from "./components/EventBacktestCard";
@@ -57,6 +57,8 @@ export default function App() {
     }
     return DEFAULT_AI_CONFIG;
   });
+  const aiConfigRef = useRef<UserAiConfig>(aiConfig);
+  aiConfigRef.current = aiConfig;
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -157,7 +159,7 @@ export default function App() {
       force = false,
       cfgOverride?: UserAiConfig
     ) => {
-      const activeCfg = cfgOverride ?? aiConfig;
+      const activeCfg = cfgOverride ?? aiConfigRef.current;
       setAiLoading(true);
       try {
         const res = await fetch(
@@ -185,7 +187,7 @@ export default function App() {
         if (!signal?.aborted) setAiLoading(false);
       }
     },
-    [aiConfig]
+    []
   );
 
   useEffect(() => {

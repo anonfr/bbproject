@@ -385,20 +385,23 @@ def test_in_ui_byok_provider_override(monkeypatch):
         captured.update(kwargs)
         from app.models.schemas import AiStrategistThesis
 
-        return AiStrategistThesis(
-            symbol="BTCUSDT",
-            generated_at=1796077000,
-            engine_mode=kwargs["mode"],
-            headline="DeepSeek UI Override Thesis",
-            bias="SHORT_SQUEEZE",
-            confidence=82,
-            regime_diagnosis="diag",
-            trigger_zone="trig",
-            magnet_targets=["t1"],
-            invalidation_level="inv",
-            trap_warnings=["warn"],
-            execution_playbook=["step1"],
-            cited_metrics={},
+        return (
+            AiStrategistThesis(
+                symbol="BTCUSDT",
+                generated_at=1796077000,
+                engine_mode=kwargs["mode"],
+                headline="DeepSeek UI Override Thesis",
+                bias="SHORT_SQUEEZE",
+                confidence=82,
+                regime_diagnosis="diag",
+                trigger_zone="trig",
+                magnet_targets=["t1"],
+                invalidation_level="inv",
+                trap_warnings=["warn"],
+                execution_playbook=["step1"],
+                cited_metrics={},
+            ),
+            None,
         )
 
     monkeypatch.setattr(agg.binance, "fetch_active_usdt_perps", _fake_perps)
