@@ -9,11 +9,11 @@
 
 | Limitation of Typical Tools | How SqueezeRadar AI Solves It |
 | :--- | :--- |
-| **Single-exchange or opaque metrics** | Normalizes & weights **4 live venues** (Binance, Bybit, OKX, Hyperliquid) for Open Interest, 8h-normalized Funding, Mark-Index Basis, and Cross-Venue Dispersion. |
-| **Black-box liquidation heatmaps** | Explicit **Leverage-Weighted Liquidation Cluster Model** (`10x / 20x / 25x / 50x / 100x`) anchored to historical volume & OI expansion impulses, **with Swept-Liquidity Decay** so already-wiped price levels are automatically down-weighted. |
+| **Single-exchange or opaque metrics** | Normalizes & weights **4 live venues** (Binance, Bybit, OKX, Hyperliquid) for Open Interest, 8h-normalized Funding (scaling 1h/4h/8h schedules accurately), Mark-Index Basis, and Cross-Venue Dispersion. |
+| **Black-box liquidation heatmaps** | Explicit **Timeframe-Adaptive Liquidation Cluster Model** (`15m` tactical `10x–100x` up to `1d` macro `2x–20x`) anchored to volume & OI-expansion impulses, **with Swept-Liquidity Decay** so already-wiped price levels are automatically down-weighted. |
 | **No orderbook context** | Integrates live **L2 Orderbook Depth (±1% / ±2%) & Ask-Vacuum Ratio** to measure whether thin resting ask liquidity above a short liquidation cluster makes an explosive squeeze mechanically likely. |
-| **Raw numbers with zero historical proof** | Includes a **Causal 21-Day Event-Study Backtester** that reconstructs historical scores bar-by-bar (no lookahead) on real 1h OI, Funding, and Taker CVD to report **Hit Rate, MFE/MAE, Profit Factor, and Edge vs. Random Baseline**. |
-| **Generic LLM prompt wrappers** | Uses a transparent **6-Factor Quant Scoring Engine (0–100)** first, then feeds exact cited metrics + backtest stats into an **AI Microstructure Strategist** (supports Gemini/OpenAI via `.env`, plus an offline **Deterministic Quant Reasoning Engine** fallback so all features work out of the box). |
+| **Raw numbers with zero historical proof** | Includes a **Causal 20-Day Event-Study Backtester** that reconstructs historical 3-factor proxy scores bar-by-bar (no lookahead, non-overlapping 12h windows, net of 10 bps round-trip fees) to report **Hit Rate, MFE/MAE, Profit Factor, and Edge vs. Random Baseline**. |
+| **Generic LLM prompt wrappers** | Uses a transparent **6-Factor Quant Scoring Engine (0–100)** first, then feeds exact cited metrics + synchronized backtest stats into an **AI Microstructure Strategist** (supports Gemini/OpenAI via `.env`, plus an offline **Deterministic Quant Reasoning Engine** fallback). |
 
 ---
 
@@ -28,8 +28,9 @@
                ▼                      ▼                    ▼           ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                FastAPI Async Aggregator & WebSocket Hub                 │
-│  • Symbol & unit normalization (e.g., 1000PEPE / kPEPE / PEPE-SWAP)     │
-│  • Multi-venue live liquidation tape ring buffer (!forceOrder/allLiq)   │
+│  • Symbol & unit normalization (1000PEPE / kPEPE / PEPE-USDT-SWAP)      │
+│  • Rate-limit-safe tiered TTL caches & Bybit klines/orderbook fallback  │
+│  • Multi-venue live liquidation tape ring buffer (BN / BB / OKX WS)     │
 └──────────────┬───────────────────────────────────────────┬──────────────┘
                │                                           │
                ▼                                           ▼
@@ -38,15 +39,16 @@
 │  1. Liquidation Cluster + Decay    │   │  • Gemini / OpenAI JSON mode   │
 │  2. Orderbook Vacuum & Walls       │──▶│  • Deterministic Quant Engine  │
 │  3. 6-Factor Squeeze Scorer (0-100)│   │    fallback (zero API key req) │
-│  4. Causal 21d Event Backtester    │   └────────────────┬───────────────┘
+│  4. Causal 20d Event Backtester    │   └────────────────┬───────────────┘
 └──────────────┬─────────────────────┘                    │
                └───────────────────┬──────────────────────┘
                                    ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │          React + TypeScript + Tailwind + TradingView Charts UI          │
-│  • 18-Perp Live Squeeze Radar   • Candlestick + Liq Magnet Overlays     │
-│  • Cluster Depth Profile        • Cross-Venue Matrix & Live Liq Tape    │
-│  • Interactive Event Backtester • AI Trade Thesis & Trap Warnings       │
+│  • Light-first Terminal with Live Dark Mode Toggle                      │
+│  • 24-Perp Live Squeeze Radar + On-Demand Any-Perp Lookup               │
+│  • 1000-Bar Chart (15m/1h/4h/1d) + NMS-Spaced Liq Magnet Overlays       │
+│  • Liquidation Ladder, Causal 20d Backtester & Live Multi-Venue Tape    │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -55,28 +57,23 @@
 ## Quantitative Methodology
 
 ### 1. Dual-Sided Squeeze Score (`0–100`)
-Both **Short Squeeze Score** (upside forced-buyback risk) and **Long Flush Score** (downside liquidation risk) are scored transparently across 6 orthogonal components:
-1. **Funding Crowding (`0–26`)**: Normalized 8h OI-weighted funding magnitude + trailing funding Z-score.
+Both **Short Squeeze Score** (upside forced-buyback risk) and **Long Flush Score** (downside liquidation risk) are scored on a standardized `15m` microstructure baseline across 6 orthogonal components:
+1. **Funding Crowding (`0–26`)**: Normalized 8h OI-weighted funding magnitude + trailing funding Z-score (missing venue prints are excluded cleanly).
 2. **OI Buildup Pressure (`0–22`)**: 1h and 4h Open Interest surges occurring while price stalls (trapped leverage accumulating).
 3. **Taker / CVD Flow (`0–18`)**: 1h Taker Buy/Sell Ratio & 4h Cumulative Volume Delta slope detecting passive absorption.
-4. **Cluster Proximity Fuel (`0–16`)**: Distance and dollar density of nearest untouched liquidation cluster relative to 4h ATR.
+4. **Cluster Proximity Fuel (`0–16`)**: Distance and OI-normalized size of nearest untouched liquidation cluster relative to 4h ATR.
 5. **Orderbook Vacuum (`0–10`)**: `Bid Depth (1%) / Ask Depth (1%)` ratio showing asymmetric liquidity thinness.
-6. **Cross-Venue & Whale Divergence (`0–8`)**: Funding dispersion in bps across venues + Binance Top Trader vs. Global Retail L/S divergence.
+6. **Cross-Venue & Whale Divergence (`0–8`)**: Funding dispersion in bps across venues + symmetric log-ratio of Top Trader vs. Global Retail L/S positioning.
 
-### 2. Liquidation Cluster & Swept-Decay Estimator
-* Anchors entry pockets across recent bars weighted by relative volume, OI-expansion impulse, and directional taker skew.
-* Projects liquidation prices across `10x, 20x, 25x, 50x, 100x` tiers ($m_{\text{maint}} = 0.4\%$).
+### 2. Timeframe-Adaptive Liquidation Cluster & Swept-Decay Estimator
+* Adapts lookback window, price envelope, and leverage tiers to chart timeframe (`15m`: `10x–100x` ±14%, `1h`: `5x–50x` ±26%, `4h`: `3x–25x` ±45%, `1d`: `2x–20x` ±72%).
 * **Swept-Decay Filter**: Performs an $O(N)$ forward scan of subsequent bars' highs/lows—if price has already wicked through a projected liquidation level, its weight decays by 90% so the terminal highlights **fresh, untouched liquidity magnets**.
-
-### 3. Derivatives Regime Classification
-Each asset is classified into one of 7 states:
-`TRAPPED_SHORTS`, `SHORT_COVER_RALLY`, `CROWDED_LONGS`, `LONG_FLUSH`, `ORGANIC_UPTREND`, `ORGANIC_DOWNTREND`, or `BALANCED_CHOP`.
 
 ---
 
 ## Tech Stack
 
-* **Backend:** Python 3.11+, FastAPI, Uvicorn, `httpx`, `websockets`, `numpy`, `pandas`, Pydantic v2
+* **Backend:** Python 3.11+, FastAPI, Uvicorn, `httpx`, `websockets`, `numpy`, Pydantic v2
 * **Frontend:** React 19, TypeScript, Vite, Tailwind CSS v4, TradingView `lightweight-charts` v5, Lucide Icons
 * **Testing:** `pytest`, `pytest-asyncio`
 
@@ -108,13 +105,15 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173** in your browser.
+Open **http://localhost:5173** (or **http://localhost:8000** when `frontend/dist` is built) in your browser.
 
 ### One-Command Launch (macOS / Linux)
 ```bash
 chmod +x scripts/dev.sh
 ./scripts/dev.sh
 ```
+
+> **Cloud Deployment Note:** Deploy the backend in a **non-US region** (e.g., Frankfurt or Singapore on Render/Railway/Fly.io) to avoid `fapi.binance.com` HTTP 451 US geo-blocks (and even on US hosts, Bybit klines/orderbook fallback keeps charts operational). Because FastAPI serves `frontend/dist`, the entire app runs cleanly from one URL.
 
 ---
 
@@ -135,9 +134,9 @@ cd frontend && npm run build
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Service health, tracked asset count, buffered live liquidations |
-| `GET` | `/api/scanner` | Ranked 18-coin multi-venue squeeze radar (`?refresh=true` forces immediate poll) |
-| `GET` | `/api/asset/{base}` | Deep microstructure snapshot, 56-bin clusters, L2 orderbook walls, candles (`?interval=15m\|1h\|4h`) |
-| `GET` | `/api/backtest/{base}` | Causal 21-day historical event study (`?direction=SHORT_SQUEEZE\|LONG_SQUEEZE&threshold=40`) |
-| `POST` | `/api/analyze/{base}` | Synthesize structured AI Microstructure Trade Thesis |
+| `GET` | `/api/scanner` | Ranked 24-coin multi-venue squeeze radar (`?refresh=true` forces immediate poll) |
+| `GET` | `/api/asset/{base}` | Deep microstructure snapshot, timeframe-adaptive clusters, L2 orderbook walls, 1000-bar candles (`?interval=15m\|1h\|4h\|1d`) |
+| `GET` | `/api/backtest/{base}` | Causal 20-day event study (`?direction=SHORT_SQUEEZE\|LONG_SQUEEZE&threshold=40&lookback_days=20`) |
+| `POST` | `/api/analyze/{base}` | Synthesize structured AI Microstructure Trade Thesis (`?direction=...&threshold=40`) |
 | `GET` | `/api/liquidations` | Buffered real-time liquidations from Binance, Bybit & OKX |
 | `WS` | `/api/ws/live` | Live streaming WebSocket pushing scanner refreshes and sub-second liquidation events |

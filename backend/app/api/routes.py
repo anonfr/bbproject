@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from fastapi import APIRouter, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
-from app.models.schemas import AiStrategistThesis, AssetDetailResponse, EventBacktestResult, LiveLiquidationEvent, ScannerRow
-from app.services.ai.strategist import generate_ai_thesis
+from app.models.schemas import (
+    AiStrategistThesis,
+    AssetDetailResponse,
+    EventBacktestResult,
+    LiveLiquidationEvent,
+    ScannerRow,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -31,7 +36,9 @@ async def get_scanner(request: Request, refresh: bool = False) -> list[ScannerRo
 
 
 @router.get("/liquidations", response_model=list[LiveLiquidationEvent])
-async def get_recent_liquidations(request: Request, base: str | None = None, limit: int = 80) -> list[LiveLiquidationEvent]:
+async def get_recent_liquidations(
+    request: Request, base: str | None = None, limit: int = 80
+) -> list[LiveLiquidationEvent]:
     agg = request.app.state.aggregator
     items = list(agg.liq_buffer)
     if base:
@@ -47,7 +54,10 @@ async def get_asset_detail(
     interval: str = Query("15m", pattern="^(15m|1h|4h|1d)$"),
 ) -> AssetDetailResponse:
     agg = request.app.state.aggregator
-    return await agg.get_asset_detail(base, interval=interval)
+    try:
+        return await agg.get_asset_detail(base, interval=interval)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/backtest/{base}", response_model=EventBacktestResult)
@@ -55,20 +65,40 @@ async def get_event_backtest(
     request: Request,
     base: str,
     direction: str = Query("SHORT_SQUEEZE", pattern="^(SHORT_SQUEEZE|LONG_SQUEEZE)$"),
-    threshold: float = Query(42.0, ge=20.0, le=85.0),
-    lookback_days: int = Query(21, ge=7, le=30),
+    threshold: float = Query(40.0, ge=20.0, le=85.0),
+    lookback_days: int = Query(20, ge=7, le=20),
 ) -> EventBacktestResult:
     agg = request.app.state.aggregator
-    return await agg.run_backtest(base, direction=direction, score_threshold=threshold, lookback_days=lookback_days)
+    try:
+        return await agg.run_backtest(
+            base, direction=direction, score_threshold=threshold, lookback_days=lookback_days
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/analyze/{base}", response_model=AiStrategistThesis)
-async def analyze_asset(request: Request, base: str) -> AiStrategistThesis:
+async def analyze_asset(
+    request: Request,
+    base: str,
+    direction: str | None = Query(None, pattern="^(SHORT_SQUEEZE|LONG_SQUEEZE)$"),
+    threshold: float = Query(40.0, ge=20.0, le=85.0),
+) -> AiStrategistThesis:
     agg = request.app.state.aggregator
-    detail = await agg.get_asset_detail(base, interval="15m")
-    bt_dir = "SHORT_SQUEEZE" if detail.short_squeeze_score >= detail.long_squeeze_score else "LONG_SQUEEZE"
-    backtest = await agg.run_backtest(base, direction=bt_dir, score_threshold=42.0, lookback_days=21)
-    return await generate_ai_thesis(detail, backtest)
+    try:
+        if hasattr(agg, "analyze_asset"):
+            return await agg.analyze_asset(base, direction=direction, threshold=threshold)
+        # Compatibility path for test doubles implementing get_asset_detail + run_backtest
+        from app.services.ai.strategist import generate_ai_thesis
+
+        detail = await agg.get_asset_detail(base, interval="15m")
+        bt_dir = direction or (
+            "SHORT_SQUEEZE" if detail.short_squeeze_score >= detail.long_squeeze_score else "LONG_SQUEEZE"
+        )
+        backtest = await agg.run_backtest(base, direction=bt_dir, score_threshold=threshold, lookback_days=20)
+        return await generate_ai_thesis(detail, backtest)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.websocket("/ws/live")
@@ -78,7 +108,6 @@ async def live_stream(websocket: WebSocket) -> None:
     q: asyncio.Queue = asyncio.Queue(maxsize=100)
     agg.ws_subscribers.add(q)
     try:
-        # Push initial snapshot immediately upon connect
         await websocket.send_json(
             {
                 "type": "init",

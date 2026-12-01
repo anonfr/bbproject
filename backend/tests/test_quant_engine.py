@@ -1,6 +1,11 @@
-"""Unit tests for Liquidation Cluster Estimator, Regime Classifier, Squeeze Scorer, and Event Backtester."""
+"""Unit tests for Liquidation Cluster Estimator, Exchange Normalization, Scoring, Backtester, and AI."""
+
+import httpx
 
 from app.models.schemas import CandleBar, DerivativesRegime, VenueSnapshot
+from app.services.ai.strategist import _deterministic_quant_thesis
+from app.services.exchanges.binance import BinanceFuturesClient
+from app.services.exchanges.bybit import BybitLinearClient, parse_bybit_liq_side
 from app.services.quant.backtester import run_squeeze_event_backtest
 from app.services.quant.features import extract_quant_features, summarize_orderbook
 from app.services.quant.liquidation import estimate_liquidation_clusters
@@ -109,3 +114,98 @@ def test_event_backtester_produces_valid_metrics():
     assert res.symbol == "TESTUSDT"
     assert res.total_signals >= 1
     assert 0.0 <= res.hit_rate_12h_pct <= 100.0
+
+
+def test_bybit_liquidation_side_mapping():
+    # Bybit v5 allLiquidation S="Buy" is a liquidated LONG position; S="Sell" is a liquidated SHORT position
+    assert parse_bybit_liq_side("Buy") == "LONG_LIQ"
+    assert parse_bybit_liq_side("Sell") == "SHORT_LIQ"
+
+
+def test_4h_and_1h_funding_interval_normalization():
+    client = httpx.AsyncClient()
+    bn = BinanceFuturesClient(client)
+    bn._funding_intervals = {"ALT4HUSDT": 4.0, "ALT1HUSDT": 1.0}
+    assert round(bn._norm_8h(0.0001, "ALT4HUSDT"), 6) == 0.02  # 0.01% * 2 = 0.02% per 8h
+    assert round(bn._norm_8h(0.0001, "ALT1HUSDT"), 6) == 0.08  # 0.01% * 8 = 0.08% per 8h
+
+    bb = BybitLinearClient(client)
+    bb._funding_intervals = {"ALT4HUSDT": 4.0}
+    assert round(bb._norm_8h(-0.0002, "ALT4HUSDT"), 6) == -0.04
+
+
+def test_okx_missing_funding_excluded_from_averages_and_dispersion():
+    candles = _make_candles(100, start_price=100.0)
+    price = candles[-1].close
+    venues = [
+        VenueSnapshot(
+            venue="binance",
+            symbol="SOLUSDT",
+            mark_price=price,
+            index_price=price,
+            funding_rate_8h_pct=0.02,
+            open_interest_usd=1_000_000_000,
+            volume_24h_usd=2_000_000_000,
+            basis_bps=0.0,
+        ),
+        VenueSnapshot(
+            venue="okx",
+            symbol="SOL-USDT-SWAP",
+            mark_price=price,
+            index_price=price,
+            funding_rate_8h_pct=None,  # Missing/failed funding fetch must NOT be treated as 0.0
+            open_interest_usd=1_000_000_000,
+            volume_24h_usd=1_000_000_000,
+            basis_bps=0.0,
+        ),
+    ]
+    clusters = estimate_liquidation_clusters(candles, price, 2_000_000_000.0)
+    feats = extract_quant_features(venues, candles, [], [], {}, clusters)
+    assert feats.weighted_funding_8h_pct == 0.02
+    assert feats.funding_dispersion_bps == 0.0
+
+
+def test_neutral_ai_playbook_has_no_broken_neutral_side_copy():
+    from app.models.schemas import AssetDetailResponse
+
+    candles = _make_candles(100, start_price=50000.0)
+    price = candles[-1].close
+    venues = [
+        VenueSnapshot(
+            venue="binance",
+            symbol="BTCUSDT",
+            mark_price=price,
+            index_price=price,
+            funding_rate_8h_pct=0.005,
+            open_interest_usd=5_000_000_000,
+            volume_24h_usd=10_000_000_000,
+            basis_bps=0.0,
+        )
+    ]
+    clusters = estimate_liquidation_clusters(candles, price, 5_000_000_000.0)
+    ob = summarize_orderbook({"bids": [[price * 0.995, 50.0]], "asks": [[price * 1.005, 50.0]]}, price)
+    feats = extract_quant_features(venues, candles, [], [], {}, clusters)
+    s_score, l_score, bs, bl = compute_squeeze_scores(feats, ob)
+
+    detail = AssetDetailResponse(
+        base="BTC",
+        symbol="BTCUSDT",
+        updated_at=1700000000,
+        short_squeeze_score=s_score,
+        long_squeeze_score=l_score,
+        dominant_bias="NEUTRAL",
+        breakdown_short=bs,
+        breakdown_long=bl,
+        features=feats,
+        venues=venues,
+        orderbook=ob,
+        clusters=clusters,
+        candles=candles,
+        oi_history=[],
+        funding_history=[],
+        recent_liquidations=[],
+    )
+    thesis = _deterministic_quant_thesis(detail, None)
+    joined = " ".join(thesis.execution_playbook).lower()
+    assert "neutral side" not in joined
+    assert "stand aside" in joined

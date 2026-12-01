@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Flame } from "lucide-react";
 import type { LiveLiquidationEvent } from "../types/market";
 import { formatPrice, formatUsd } from "../utils/format";
@@ -9,25 +10,60 @@ interface LiveLiqTapeProps {
 }
 
 export function LiveLiqTape({ events, selectedBase, onSelectBase }: LiveLiqTapeProps) {
+  const [onlySelected, setOnlySelected] = useState(false);
+
+  const visibleEvents = onlySelected
+    ? events.filter((e) => e.base === selectedBase)
+    : events;
+
   return (
     <div className="panel p-5 flex flex-col h-full">
-      <div className="flex items-center justify-between hairline-b pb-3 mb-2">
+      <div className="flex items-center justify-between hairline-b pb-3 mb-2 gap-2">
         <div className="flex items-center gap-2">
           <span className="h-1.5 w-1.5 rounded-full animate-pulse" style={{ backgroundColor: "var(--bull)" }} />
           <h3 className="text-xs font-semibold text-[var(--text-primary)]">
             Live Liquidation Tape
           </h3>
         </div>
-        <span className="text-[10px] font-mono-num text-[var(--text-muted)]">BN · BB · OKX</span>
+
+        <div className="flex items-center gap-2">
+          <div className="flex p-0.5 rounded-md panel-subtle text-[10px]">
+            <button
+              onClick={() => setOnlySelected(false)}
+              className={`px-2 py-0.5 rounded font-medium cursor-pointer transition ${
+                !onlySelected
+                  ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              All
+            </button>
+            <button
+              onClick={() => setOnlySelected(true)}
+              className={`px-2 py-0.5 rounded font-medium cursor-pointer transition ${
+                onlySelected
+                  ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)]"
+              }`}
+            >
+              {selectedBase}
+            </button>
+          </div>
+          <span className="text-[10px] font-mono-num text-[var(--text-muted)] hidden sm:inline">
+            BN · BB · OKX
+          </span>
+        </div>
       </div>
 
       <div className="flex-1 max-h-[240px] overflow-y-auto hairline-divide pr-1">
-        {events.length === 0 ? (
+        {visibleEvents.length === 0 ? (
           <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-            Listening to Binance, Bybit &amp; OKX WebSockets...
+            {onlySelected
+              ? `Waiting for live ${selectedBase} liquidations...`
+              : "Listening to Binance, Bybit & OKX WebSockets..."}
           </div>
         ) : (
-          events.slice(0, 40).map((ev) => {
+          visibleEvents.slice(0, 40).map((ev) => {
             const isShortLiq = ev.side === "SHORT_LIQ";
             const t = new Date(ev.timestamp_ms).toLocaleTimeString([], {
               hour: "2-digit",

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import numpy as np
 
 from app.models.schemas import BacktestTradeSample, CandleBar, EventBacktestResult
+
+ROUND_TRIP_FEE_PCT = 0.10  # 10 bps round-trip taker fee + slippage estimate
 
 
 def run_squeeze_event_backtest(
@@ -13,15 +16,15 @@ def run_squeeze_event_backtest(
     oi_hist_1h: list[dict],
     funding_hist: list[dict],
     direction: str = "SHORT_SQUEEZE",
-    score_threshold: float = 48.0,
-    lookback_days: int = 21,
+    score_threshold: float = 40.0,
+    lookback_days: int = 20,
 ) -> EventBacktestResult:
-    """Run a strictly causal historical event study over 1h bars.
+    """Run a strictly causal historical event study over 1h bars (net of 10 bps fees).
 
-    At each bar t (with enough trailing history and 12h forward window):
-    - Compute causal squeeze score using ONLY data <= t (rolling funding z-score, 4h OI delta,
-      4h taker CVD imbalance, and volatility compression).
-    - Trigger when score >= score_threshold (with 6-hour cooldown between signals).
+    At each bar t (with trailing history and non-overlapping 12h forward window):
+    - Compute causal 3-factor proxy score using ONLY data <= t:
+      trailing 24-settlement funding z-score, 4h OI delta, and 4h taker CVD imbalance.
+    - Enforce 12-bar cooldown so forward 12h evaluation windows never overlap.
     - Compare against unconditional baseline return probability over the exact same window.
     """
     if len(candles_1h) < 60:
@@ -43,22 +46,17 @@ def run_squeeze_event_backtest(
             samples=[],
         )
 
-    # Align OI & funding by closest prior timestamp
     oi_sorted = sorted(oi_hist_1h, key=lambda x: x["time"])
+    oi_times = [int(x["time"]) for x in oi_sorted]
+
     fund_sorted = sorted(funding_hist, key=lambda x: x["time"])
+    fund_times = [int(x["time"]) for x in fund_sorted]
 
-    def _lookup_prior(series: list[dict], ts: int, key: str, default: float) -> float:
-        val = default
-        for item in series:
-            if item["time"] <= ts:
-                val = float(item[key])
-            else:
-                break
-        return val
+    def _oi_at(ts: int) -> float:
+        idx = bisect_right(oi_times, ts) - 1
+        return float(oi_sorted[idx]["oi_usd"]) if idx >= 0 else 0.0
 
-    # Pre-collect aligned series
-    oi_series = [_lookup_prior(oi_sorted, b.time, "oi_usd", 0.0) for b in candles_1h]
-    fund_series = [_lookup_prior(fund_sorted, b.time, "funding_pct", 0.0) for b in candles_1h]
+    oi_series = [_oi_at(b.time) for b in candles_1h]
 
     is_short = direction == "SHORT_SQUEEZE"
     samples: list[BacktestTradeSample] = []
@@ -67,21 +65,22 @@ def run_squeeze_event_backtest(
     last_signal_idx = -99
 
     start_idx = 24
-    end_idx = len(candles_1h) - 13  # Need 12h forward bars
+    end_idx = len(candles_1h) - 13
 
     for t in range(start_idx, end_idx):
         entry = candles_1h[t].close
         ret_12h_raw = ((candles_1h[t + 12].close - entry) / entry) * 100.0
-        dir_ret_12h = ret_12h_raw if is_short else -ret_12h_raw
+        dir_ret_12h = (ret_12h_raw if is_short else -ret_12h_raw) - ROUND_TRIP_FEE_PCT
         baseline_total += 1
         if dir_ret_12h > 0:
             baseline_hits += 1
 
-        # Causal feature calculation up to t
-        f_window = fund_series[max(0, t - 24) : t + 1]
-        f_cur = fund_series[t]
-        f_mean = float(np.mean(f_window))
-        f_std = max(float(np.std(f_window)), 0.004)
+        # Look up trailing 24 distinct funding settlements <= bar timestamp
+        f_idx = bisect_right(fund_times, candles_1h[t].time)
+        f_slice = [float(x["funding_pct"]) for x in fund_sorted[max(0, f_idx - 24) : f_idx]]
+        f_cur = f_slice[-1] if f_slice else 0.0
+        f_mean = float(np.mean(f_slice)) if f_slice else 0.0
+        f_std = max(float(np.std(f_slice)), 0.004) if len(f_slice) >= 2 else 0.004
         f_z = (f_cur - f_mean) / f_std
 
         oi_now = oi_series[t]
@@ -104,7 +103,8 @@ def run_squeeze_event_backtest(
             cvd_pts = np.clip(((-cvd_4 + 0.05) / 0.25) * 30.0, 0.0, 30.0)
 
         score = float(round(f_pts + oi_pts + cvd_pts, 1))
-        if score >= score_threshold and (t - last_signal_idx) >= 6:
+        # 12-bar cooldown prevents overlapping 12h evaluation windows
+        if score >= score_threshold and (t - last_signal_idx) >= 12:
             last_signal_idx = t
             fwd_4 = candles_1h[t + 4].close
             fwd_12 = candles_1h[t + 12].close
@@ -115,18 +115,20 @@ def run_squeeze_event_backtest(
             min_l = min(b.low for b in fwd_bars)
 
             if is_short:
-                mfe = ((max_h - entry) / entry) * 100.0
-                mae = ((min_l - entry) / entry) * 100.0
-                dir_4, dir_12 = ret_4, ret_12
+                mfe = ((max_h - entry) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
+                mae = ((min_l - entry) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
+                dir_4 = ret_4 - ROUND_TRIP_FEE_PCT
+                dir_12 = ret_12 - ROUND_TRIP_FEE_PCT
             else:
-                mfe = ((entry - min_l) / entry) * 100.0
-                mae = ((entry - max_h) / entry) * 100.0
-                dir_4, dir_12 = -ret_4, -ret_12
+                mfe = ((entry - min_l) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
+                mae = ((entry - max_h) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
+                dir_4 = -ret_4 - ROUND_TRIP_FEE_PCT
+                dir_12 = -ret_12 - ROUND_TRIP_FEE_PCT
 
             samples.append(
                 BacktestTradeSample(
                     timestamp=candles_1h[t].time,
-                    entry_price=round(entry, 6 if entry < 1 else 2),
+                    entry_price=round(entry, 8 if entry < 0.01 else 6 if entry < 1 else 2),
                     squeeze_score=score,
                     direction="SHORT_SQUEEZE" if is_short else "LONG_SQUEEZE",
                     return_4h_pct=round(dir_4, 2),
@@ -161,7 +163,7 @@ def run_squeeze_event_backtest(
     hit_12 = sum(1 for s in samples if s.return_12h_pct > 0) / len(samples) * 100.0
     gross_win = sum(s.return_12h_pct for s in samples if s.return_12h_pct > 0)
     gross_loss = abs(sum(s.return_12h_pct for s in samples if s.return_12h_pct < 0))
-    pf = (gross_win / gross_loss) if gross_loss > 0 else (3.0 if gross_win > 0 else 0.0)
+    pf = (gross_win / gross_loss) if gross_loss > 0 else (9.99 if gross_win > 0 else 0.0)
 
     return EventBacktestResult(
         symbol=symbol,

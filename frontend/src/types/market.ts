@@ -12,7 +12,7 @@ export interface VenueSnapshot {
   symbol: string;
   mark_price: number;
   index_price: number | null;
-  funding_rate_8h_pct: number;
+  funding_rate_8h_pct: number | null;
   open_interest_usd: number;
   volume_24h_usd: number;
   basis_bps: number;

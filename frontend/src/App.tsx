@@ -19,10 +19,13 @@ export default function App() {
   });
   const [selectedBase, setSelectedBase] = useState<string>("BTC");
   const [interval, setInterval] = useState<ChartInterval>("1h");
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
   const [chartExpanded, setChartExpanded] = useState(false);
+
   const [detail, setDetail] = useState<AssetDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailTick, setDetailTick] = useState(0);
 
   const [btDir, setBtDir] = useState<"SHORT_SQUEEZE" | "LONG_SQUEEZE">("SHORT_SQUEEZE");
   const [btThreshold, setBtThreshold] = useState<number>(40);
@@ -48,62 +51,102 @@ export default function App() {
     }
   }, [scanner, didAutoSelect]);
 
+  // Auto-refresh active asset detail every 30s so chart, score, and venues stay live
   useEffect(() => {
-    let cancelled = false;
+    const id = window.setInterval(() => {
+      setDetailTick((t) => t + 1);
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Fetch deep asset detail with AbortController
+  useEffect(() => {
+    const controller = new AbortController();
     const loadDetail = async () => {
       setDetailLoading(true);
+      setDetailError(null);
       try {
-        const res = await fetch(`/api/asset/${selectedBase}?interval=${interval}`);
-        if (res.ok && !cancelled) {
-          const data: AssetDetailResponse = await res.json();
+        const res = await fetch(`/api/asset/${selectedBase}?interval=${interval}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          setDetailError(err.detail || `Failed to load ${selectedBase} (${res.status})`);
+          setDetail(null);
+          return;
+        }
+        const data: AssetDetailResponse = await res.json();
+        if (!controller.signal.aborted) {
           setDetail(data);
         }
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          setDetailError(`Network error loading ${selectedBase}`);
+          setDetail(null);
+        }
       } finally {
-        if (!cancelled) setDetailLoading(false);
+        if (!controller.signal.aborted) setDetailLoading(false);
       }
     };
     loadDetail();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedBase, interval]);
+    return () => controller.abort();
+  }, [selectedBase, interval, detailTick]);
 
+  // Fetch event backtest with AbortController
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     const loadBt = async () => {
       setBtLoading(true);
       try {
         const res = await fetch(
-          `/api/backtest/${selectedBase}?direction=${btDir}&threshold=${btThreshold}&lookback_days=21`
+          `/api/backtest/${selectedBase}?direction=${btDir}&threshold=${btThreshold}&lookback_days=20`,
+          { signal: controller.signal }
         );
-        if (res.ok && !cancelled) {
-          setBacktest(await res.json());
+        if (!res.ok) {
+          if (!controller.signal.aborted) setBacktest(null);
+          return;
         }
+        const data: EventBacktestResult = await res.json();
+        if (!controller.signal.aborted) setBacktest(data);
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") setBacktest(null);
       } finally {
-        if (!cancelled) setBtLoading(false);
+        if (!controller.signal.aborted) setBtLoading(false);
       }
     };
     loadBt();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [selectedBase, btDir, btThreshold]);
 
-  const runAiAnalysis = useCallback(async (base: string) => {
-    setAiLoading(true);
-    try {
-      const res = await fetch(`/api/analyze/${base}`, { method: "POST" });
-      if (res.ok) {
-        setThesis(await res.json());
+  // Fetch AI thesis locked to exact direction & threshold, with AbortController
+  const fetchAiThesis = useCallback(
+    async (base: string, dir: "SHORT_SQUEEZE" | "LONG_SQUEEZE", thr: number, signal?: AbortSignal) => {
+      setAiLoading(true);
+      try {
+        const res = await fetch(
+          `/api/analyze/${base}?direction=${dir}&threshold=${thr}`,
+          { method: "POST", signal }
+        );
+        if (!res.ok) {
+          if (!signal?.aborted) setThesis(null);
+          return;
+        }
+        const data: AiStrategistThesis = await res.json();
+        if (!signal?.aborted) setThesis(data);
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") setThesis(null);
+      } finally {
+        if (!signal?.aborted) setAiLoading(false);
       }
-    } finally {
-      setAiLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
-    runAiAnalysis(selectedBase);
-  }, [selectedBase, runAiAnalysis]);
+    const controller = new AbortController();
+    fetchAiThesis(selectedBase, btDir, btThreshold, controller.signal);
+    return () => controller.abort();
+  }, [selectedBase, btDir, btThreshold, fetchAiThesis]);
 
   const handleSelectBase = (base: string) => {
     setSelectedBase(base);
@@ -116,6 +159,7 @@ export default function App() {
   const handleForceRefresh = async () => {
     setRefreshing(true);
     await refreshScanner();
+    setDetailTick((t) => t + 1);
     setRefreshing(false);
   };
 
@@ -140,6 +184,21 @@ export default function App() {
         </div>
 
         <div className="lg:col-span-9 xl:col-span-10 space-y-3.5">
+          {detailError && (
+            <div
+              className="panel px-4 py-3 text-xs flex items-center justify-between"
+              style={{ borderColor: "var(--bear)", color: "var(--bear)" }}
+            >
+              <span>{detailError}</span>
+              <button
+                onClick={() => handleSelectBase("BTC")}
+                className="underline font-medium cursor-pointer"
+              >
+                Return to BTC
+              </button>
+            </div>
+          )}
+
           {detail ? (
             <>
               <ScoreBreakdownCard detail={detail} />
@@ -147,7 +206,7 @@ export default function App() {
               <div className="flex md:hidden items-center p-1 panel text-xs">
                 {(
                   [
-                    ["terminal", "Chart & Ladder"],
+                    ["overview", "Overview"],
                     ["intelligence", "AI & Backtest"],
                     ["orderflow", "Venues & Tape"],
                   ] as const
@@ -166,7 +225,7 @@ export default function App() {
                 ))}
               </div>
 
-              {activeTab === "terminal" && (
+              {activeTab === "overview" && (
                 <>
                   <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
                     <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-8 2xl:col-span-9"}>
@@ -197,7 +256,7 @@ export default function App() {
                       <AiStrategistPanel
                         thesis={thesis}
                         loading={aiLoading}
-                        onRunAnalysis={() => runAiAnalysis(selectedBase)}
+                        onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold)}
                       />
                     </div>
                     <div className="xl:col-span-6">
@@ -220,7 +279,7 @@ export default function App() {
                     <AiStrategistPanel
                       thesis={thesis}
                       loading={aiLoading}
-                      onRunAnalysis={() => runAiAnalysis(selectedBase)}
+                      onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold)}
                     />
                   </div>
                   <div className="xl:col-span-6">
@@ -236,7 +295,7 @@ export default function App() {
                 </div>
               )}
 
-              {(activeTab === "orderflow" || activeTab === "terminal") && (
+              {(activeTab === "orderflow" || activeTab === "overview") && (
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
                   <div className="xl:col-span-7">
                     <CrossVenueMatrix
@@ -255,13 +314,13 @@ export default function App() {
                 </div>
               )}
             </>
-          ) : (
+          ) : !detailError ? (
             <div className="panel p-14 text-center text-sm text-[var(--text-muted)]">
               {detailLoading
                 ? `Loading 4-venue microstructure for ${selectedBase}...`
                 : "Initializing SqueezeRadar..."}
             </div>
-          )}
+          ) : null}
         </div>
       </main>
     </div>

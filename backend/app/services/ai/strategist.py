@@ -3,12 +3,25 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
 
 import httpx
 
 from app.config import settings
 from app.models.schemas import AiStrategistThesis, AssetDetailResponse, EventBacktestResult
+
+logger = logging.getLogger(__name__)
+
+VALID_BIASES = {"SHORT_SQUEEZE", "LONG_SQUEEZE", "NEUTRAL"}
+
+
+def _strip_json_fences(text: str) -> str:
+    cleaned = text.strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
 
 
 def _build_quant_prompt_context(detail: AssetDetailResponse, backtest: EventBacktestResult | None) -> dict:
@@ -46,6 +59,8 @@ def _build_quant_prompt_context(detail: AssetDetailResponse, backtest: EventBack
         "top_long_clusters": [{"price": c.price, "usd": c.estimated_usd, "dist_pct": c.distance_pct} for c in top_long],
         "backtest_summary": (
             {
+                "lookback_days": backtest.lookback_days,
+                "score_threshold": backtest.score_threshold,
                 "signals": backtest.total_signals,
                 "hit_rate_12h_pct": backtest.hit_rate_12h_pct,
                 "edge_over_baseline_pct": backtest.edge_over_baseline_pct,
@@ -91,26 +106,38 @@ def _deterministic_quant_thesis(
         magnet_targets = [
             f"{_fmt_px(c.price)} (+{c.distance_pct:.2f}% | ~{_fmt_usd(c.estimated_usd)} {c.dominant_leverage} shorts)"
             for c in primary_targets
-        ] or ["No dense untouched short cluster within +14%"]
+        ] or ["No dense untouched short cluster nearby"]
         trigger_px = primary_targets[0].price if primary_targets else f.price * (1 + f.atr_4h_pct / 200)
         trigger_zone = (
             f"Break & hold above {_fmt_px(f.price * 1.004)} with taker ratio > 1.05x to ignite first cluster at {_fmt_px(trigger_px)}"
         )
         inval_px = long_clusters[0].price if long_clusters else f.price * (1 - max(1.2, f.atr_4h_pct) / 100)
         inval = f"Sustained 15m close below {_fmt_px(inval_px)} with OI unwinding (-3%+ OI drop) invalidates trapped-short thesis."
+        first_target_label = magnet_targets[0].split("|")[0].strip()
+        playbook = [
+            "1. Confirm trigger: verify 15m volume spike (>1.5x median) & live liquidation tape firing on short-liquidation buyback side.",
+            f"2. Scale out 50% at primary cluster ({first_target_label}) where forced buy orders peak.",
+            "3. Trail stop behind VWAP / nearest untouched opposing liquidity pocket; respect invalidation unconditionally.",
+        ]
     elif bias == "LONG_SQUEEZE":
         headline = f"Crowded-Long Cascade Risk on {detail.base} (Score {detail.long_squeeze_score:.0f}/100)"
         primary_targets = long_clusters[:3]
         magnet_targets = [
             f"{_fmt_px(c.price)} ({c.distance_pct:.2f}% | ~{_fmt_usd(c.estimated_usd)} {c.dominant_leverage} longs)"
             for c in primary_targets
-        ] or ["No dense untouched long cluster within -14%"]
+        ] or ["No dense untouched long cluster nearby"]
         trigger_px = primary_targets[0].price if primary_targets else f.price * (1 - f.atr_4h_pct / 200)
         trigger_zone = (
             f"Loss of {_fmt_px(f.price * 0.996)} bid support triggers cascading liquidations toward {_fmt_px(trigger_px)}"
         )
         inval_px = short_clusters[0].price if short_clusters else f.price * (1 + max(1.2, f.atr_4h_pct) / 100)
         inval = f"Reclaim of {_fmt_px(inval_px)} accompanied by rising spot/taker CVD neutralizes flush risk."
+        first_target_label = magnet_targets[0].split("|")[0].strip()
+        playbook = [
+            "1. Confirm trigger: verify 15m breakdown volume (>1.5x median) & live liquidation tape firing on long-liquidation flush side.",
+            f"2. Scale out 50% at primary cluster ({first_target_label}) where cascading market sells peak.",
+            "3. Trail stop above breakdown VWAP; cover immediately if OI flushes without follow-through.",
+        ]
     else:
         headline = f"Balanced Derivatives Microstructure on {detail.base} — Await Leverage Imbalance"
         magnet_targets = [
@@ -125,15 +152,20 @@ def _deterministic_quant_thesis(
                 else []
             ),
         ] or ["Liquidity evenly distributed"]
-        trigger_zone = f"Wait for OI 4h Δ > +2.5% paired with funding Z-score |Z| > 1.0 before committing directional size."
+        trigger_zone = "Wait for OI 4h Δ > +2.5% paired with funding Z-score |Z| > 1.0 before committing directional size."
         inval = f"Avoid mid-range chop inside ±{f.atr_4h_pct:.2f}% 4h ATR envelope."
+        playbook = [
+            "1. Stand aside: neither side shows sufficient trapped leverage or funding crowding for asymmetric squeeze edge.",
+            "2. Set alerts for funding Z-score crossing ±1.0 paired with 4h OI expansion > +2.5%.",
+            "3. Re-evaluate only when price approaches an untouched magnet pocket with orderbook vacuum confirmation.",
+        ]
 
-    # Diagnosis prose grounded strictly in observed metrics
     bt_note = ""
     if backtest and backtest.total_signals > 0:
         bt_note = (
-            f" Historical 21d event study shows {backtest.hit_rate_12h_pct:.1f}% 12h hit rate "
-            f"({backtest.edge_over_baseline_pct:+.1f}% edge vs baseline, PF {backtest.profit_factor:.2f}) across {backtest.total_signals} signals."
+            f" Causal {backtest.lookback_days}d event study (thr ≥ {backtest.score_threshold:.0f}) shows "
+            f"{backtest.hit_rate_12h_pct:.1f}% 12h hit rate ({backtest.edge_over_baseline_pct:+.1f}% edge vs baseline, "
+            f"PF {backtest.profit_factor:.2f}) across {backtest.total_signals} signals."
         )
 
     regime_diag = (
@@ -155,12 +187,6 @@ def _deterministic_quant_thesis(
         warnings.append(f"Resting ask wall detected near {_fmt_px(ob.nearest_ask_wall_price)} ({_fmt_usd(ob.nearest_ask_wall_usd)}) — may stall initial breakout.")
     if not warnings:
         warnings.append("Monitor 4h OI delta: if OI collapses before magnet sweep, squeeze fuel is dissipating via organic exits.")
-
-    playbook = [
-        f"1. Confirm trigger: verify 15m volume spike (>1.5x median) & live liquidation tape firing on {bias.replace('_', ' ').lower()} side.",
-        f"2. Scale out 50% at primary cluster ({magnet_targets[0].split('|')[0].strip()}) where cascading market orders peak.",
-        f"3. Trail stop behind VWAP / nearest untouched opposing liquidity pocket; respect invalidation unconditionally.",
-    ]
 
     conf = int(min(92, max(28, round(active_score * 0.95 + (5 if backtest and backtest.edge_over_baseline_pct > 5 else 0)))))
 
@@ -185,6 +211,33 @@ def _deterministic_quant_thesis(
             "Ask Vacuum": f"{ob.ask_vacuum_ratio:.2f}x",
             "Whale vs Retail L/S": f"{f.top_trader_ls_ratio:.2f} vs {f.global_ls_ratio:.2f}",
         },
+    )
+
+
+def _validated_llm_thesis(
+    parsed: dict,
+    mode: str,
+    detail: AssetDetailResponse,
+    fallback: AiStrategistThesis,
+) -> AiStrategistThesis:
+    bias_raw = str(parsed.get("bias", detail.dominant_bias)).upper()
+    bias = bias_raw if bias_raw in VALID_BIASES else detail.dominant_bias
+    conf_raw = int(parsed.get("confidence", fallback.confidence))
+    conf = max(0, min(100, conf_raw))
+    return AiStrategistThesis(
+        symbol=detail.symbol,
+        generated_at=int(time.time()),
+        engine_mode=mode,  # type: ignore[arg-type]
+        headline=str(parsed.get("headline") or fallback.headline),
+        bias=bias,  # type: ignore[arg-type]
+        confidence=conf,
+        regime_diagnosis=str(parsed.get("regime_diagnosis") or fallback.regime_diagnosis),
+        trigger_zone=str(parsed.get("trigger_zone") or fallback.trigger_zone),
+        magnet_targets=[str(x) for x in (parsed.get("magnet_targets") or fallback.magnet_targets)],
+        invalidation_level=str(parsed.get("invalidation_level") or fallback.invalidation_level),
+        trap_warnings=[str(x) for x in (parsed.get("trap_warnings") or fallback.trap_warnings)],
+        execution_playbook=[str(x) for x in (parsed.get("execution_playbook") or fallback.execution_playbook)],
+        cited_metrics=fallback.cited_metrics,
     )
 
 
@@ -225,24 +278,11 @@ async def generate_ai_thesis(
                 r = await client.post(url, json=payload)
                 if r.status_code == 200:
                     txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = json.loads(txt)
-                    return AiStrategistThesis(
-                        symbol=detail.symbol,
-                        generated_at=int(time.time()),
-                        engine_mode="gemini",
-                        headline=parsed["headline"],
-                        bias=parsed["bias"],
-                        confidence=int(parsed["confidence"]),
-                        regime_diagnosis=parsed["regime_diagnosis"],
-                        trigger_zone=parsed["trigger_zone"],
-                        magnet_targets=parsed["magnet_targets"],
-                        invalidation_level=parsed["invalidation_level"],
-                        trap_warnings=parsed["trap_warnings"],
-                        execution_playbook=parsed["execution_playbook"],
-                        cited_metrics=fallback.cited_metrics,
-                    )
-        except Exception:
-            pass
+                    parsed = json.loads(_strip_json_fences(txt))
+                    return _validated_llm_thesis(parsed, "gemini", detail, fallback)
+                logger.warning("Gemini strategist returned HTTP %s: %s", r.status_code, r.text[:200])
+        except Exception as exc:
+            logger.warning("Gemini strategist failed, using quant fallback: %s", exc)
 
     if settings.openai_api_key:
         try:
@@ -261,23 +301,11 @@ async def generate_ai_thesis(
                     },
                 )
                 if r.status_code == 200:
-                    parsed = json.loads(r.json()["choices"][0]["message"]["content"])
-                    return AiStrategistThesis(
-                        symbol=detail.symbol,
-                        generated_at=int(time.time()),
-                        engine_mode="openai",
-                        headline=parsed["headline"],
-                        bias=parsed["bias"],
-                        confidence=int(parsed["confidence"]),
-                        regime_diagnosis=parsed["regime_diagnosis"],
-                        trigger_zone=parsed["trigger_zone"],
-                        magnet_targets=parsed["magnet_targets"],
-                        invalidation_level=parsed["invalidation_level"],
-                        trap_warnings=parsed["trap_warnings"],
-                        execution_playbook=parsed["execution_playbook"],
-                        cited_metrics=fallback.cited_metrics,
-                    )
-        except Exception:
-            pass
+                    txt = r.json()["choices"][0]["message"]["content"]
+                    parsed = json.loads(_strip_json_fences(txt))
+                    return _validated_llm_thesis(parsed, "openai", detail, fallback)
+                logger.warning("OpenAI strategist returned HTTP %s: %s", r.status_code, r.text[:200])
+        except Exception as exc:
+            logger.warning("OpenAI strategist failed, using quant fallback: %s", exc)
 
     return fallback

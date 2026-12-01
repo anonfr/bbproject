@@ -17,7 +17,7 @@ export function LiquidationHeatmapPanel({
   const shortClusters = [...clusters]
     .filter((c) => c.side === "short_liq")
     .sort((a, b) => b.price - a.price)
-    .slice(0, 11);
+    .slice(-11);
 
   const longClusters = [...clusters]
     .filter((c) => c.side === "long_liq")

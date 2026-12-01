@@ -1,4 +1,4 @@
-"""FastAPI route tests with deterministic aggregator fixture."""
+"""FastAPI route & scoring invariance tests."""
 
 from collections import deque
 from fastapi import FastAPI
@@ -66,7 +66,10 @@ class _FakeAggregator:
     async def get_asset_detail(self, base: str, interval: str = "15m"):
         from app.models.schemas import AssetDetailResponse
 
-        candles = [
+        if base.upper() == "NONEXISTENT999":
+            raise ValueError(f"Symbol {base.upper()} not found on tracked venues")
+
+        candles_15m = [
             CandleBar(
                 time=1796000000 + i * 900,
                 open=59800.0,
@@ -77,8 +80,26 @@ class _FakeAggregator:
                 taker_buy_volume=30_000_000.0,
                 cvd_delta=10_000_000.0,
             )
-            for i in range(60)
+            for i in range(120)
         ]
+        # Higher timeframe candles have wider price swings for display clusters
+        display_candles = (
+            candles_15m
+            if interval == "15m"
+            else [
+                CandleBar(
+                    time=1796000000 + i * 86400,
+                    open=52000.0,
+                    high=66000.0,
+                    low=50000.0,
+                    close=60000.0,
+                    volume=500_000_000.0,
+                    taker_buy_volume=300_000_000.0,
+                    cvd_delta=100_000_000.0,
+                )
+                for i in range(120)
+            ]
+        )
         venues = [
             VenueSnapshot(
                 venue="binance",
@@ -91,9 +112,10 @@ class _FakeAggregator:
                 basis_bps=-3.3,
             )
         ]
-        clusters = estimate_liquidation_clusters(candles, 60000.0, 6_000_000_000.0)
+        display_clusters = estimate_liquidation_clusters(display_candles, 60000.0, 6_000_000_000.0, interval=interval)
+        scoring_clusters = estimate_liquidation_clusters(candles_15m, 60000.0, 6_000_000_000.0, interval="15m")
         ob = summarize_orderbook({"bids": [[59700.0, 100.0]], "asks": [[60300.0, 30.0]]}, 60000.0)
-        feats = extract_quant_features(venues, candles, [], [], {}, clusters)
+        feats = extract_quant_features(venues, candles_15m, [], [], {}, scoring_clusters)
         s_score, l_score, bs, bl = compute_squeeze_scores(feats, ob)
         return AssetDetailResponse(
             base=base.upper(),
@@ -107,14 +129,16 @@ class _FakeAggregator:
             features=feats,
             venues=venues,
             orderbook=ob,
-            clusters=clusters,
-            candles=candles,
+            clusters=display_clusters,
+            candles=display_candles,
             oi_history=[],
             funding_history=[],
             recent_liquidations=list(self.liq_buffer),
         )
 
-    async def run_backtest(self, base: str, direction: str = "SHORT_SQUEEZE", score_threshold: float = 42.0, lookback_days: int = 21):
+    async def run_backtest(self, base: str, direction: str = "SHORT_SQUEEZE", score_threshold: float = 40.0, lookback_days: int = 20):
+        if base.upper() == "NONEXISTENT999":
+            raise ValueError(f"Symbol {base.upper()} not found or lacks 1h history on tracked venues")
         return EventBacktestResult(
             symbol=f"{base.upper()}USDT",
             lookback_days=lookback_days,
@@ -162,7 +186,22 @@ def test_asset_detail_backtest_and_ai_analyze():
     assert bt.status_code == 200
     assert bt.json()["edge_over_baseline_pct"] == 24.0
 
-    ai = client.post("/api/analyze/BTC")
+    ai = client.post("/api/analyze/BTC?direction=SHORT_SQUEEZE&threshold=40")
     assert ai.status_code == 200
     assert ai.json()["engine_mode"] == "quant_reasoning_engine"
     assert ai.json()["confidence"] > 0
+
+
+def test_standardized_15m_score_invariant_across_timeframes():
+    client = _client()
+    d_15m = client.get("/api/asset/BTC?interval=15m").json()
+    d_1d = client.get("/api/asset/BTC?interval=1d").json()
+    assert d_15m["short_squeeze_score"] == d_1d["short_squeeze_score"]
+    assert d_15m["long_squeeze_score"] == d_1d["long_squeeze_score"]
+
+
+def test_404_on_unknown_ticker():
+    client = _client()
+    assert client.get("/api/asset/NONEXISTENT999").status_code == 404
+    assert client.get("/api/backtest/NONEXISTENT999").status_code == 404
+    assert client.post("/api/analyze/NONEXISTENT999").status_code == 404

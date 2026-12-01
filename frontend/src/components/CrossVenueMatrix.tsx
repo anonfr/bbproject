@@ -77,15 +77,18 @@ export function CrossVenueMatrix({ venues, dispersionBps, avgBasisBps }: CrossVe
                     className="py-2.5 text-right font-semibold"
                     style={{
                       color:
-                        v.funding_rate_8h_pct < 0
-                          ? "var(--bull)"
-                          : v.funding_rate_8h_pct > 0.015
-                            ? "var(--bear)"
-                            : "var(--text-secondary)",
+                        v.funding_rate_8h_pct === null
+                          ? "var(--text-muted)"
+                          : v.funding_rate_8h_pct < 0
+                            ? "var(--bull)"
+                            : v.funding_rate_8h_pct > 0.015
+                              ? "var(--bear)"
+                              : "var(--text-secondary)",
                     }}
                   >
-                    {v.funding_rate_8h_pct >= 0 ? "+" : ""}
-                    {v.funding_rate_8h_pct.toFixed(4)}%
+                    {v.funding_rate_8h_pct === null
+                      ? "—"
+                      : `${v.funding_rate_8h_pct >= 0 ? "+" : ""}${v.funding_rate_8h_pct.toFixed(4)}%`}
                   </td>
                   <td className="py-2.5 text-right text-[var(--text-primary)]">
                     {formatUsd(v.open_interest_usd)}{" "}

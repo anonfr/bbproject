@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
-from typing import Callable, Awaitable
+import time
+from typing import Awaitable, Callable
 
 import httpx
 import websockets
@@ -18,53 +20,78 @@ logger = logging.getLogger(__name__)
 OKX_API = "https://www.okx.com"
 OKX_WS = "wss://ws.okx.com:8443/ws/v5/public"
 
+_liq_seq = itertools.count(1)
+
 
 class OkxSwapClient:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
+        self._sem = asyncio.Semaphore(6)
+        self._ct_multipliers: dict[str, float] = {}
+        self._ct_ts: float = 0.0
 
-    async def fetch_contract_multipliers(self) -> dict[str, float]:
-        """Fetch exact contract size (ctVal in base coin) for SWAP instruments."""
+    async def fetch_contract_multipliers(self, force: bool = False) -> dict[str, float]:
+        """Fetch and cache exact contract size (ctVal in base coin) for SWAP instruments."""
+        now = time.time()
+        if not force and self._ct_multipliers and (now - self._ct_ts) < 3600.0:
+            return self._ct_multipliers
         try:
             r = await self.client.get(f"{OKX_API}/api/v5/public/instruments", params={"instType": "SWAP"})
-            if r.status_code != 200:
-                return {}
-            return {
-                x["instId"]: float(x.get("ctVal") or 1.0)
-                for x in r.json().get("data", [])
-                if x.get("instId", "").endswith("-USDT-SWAP")
-            }
-        except Exception:
-            return {}
+            if r.status_code == 200:
+                parsed = {
+                    x["instId"]: float(x.get("ctVal") or 0)
+                    for x in r.json().get("data", [])
+                    if x.get("instId", "").endswith("-USDT-SWAP") and float(x.get("ctVal") or 0) > 0
+                }
+                if parsed:
+                    self._ct_multipliers = parsed
+                    self._ct_ts = now
+        except Exception as exc:
+            logger.warning("OKX contract multipliers fetch failed: %s", exc)
+        return self._ct_multipliers
 
     async def fetch_all_market_snapshots(self, bases: list[str]) -> dict[str, VenueSnapshot]:
         t_req = self.client.get(f"{OKX_API}/api/v5/market/tickers", params={"instType": "SWAP"})
         oi_req = self.client.get(f"{OKX_API}/api/v5/public/open-interest", params={"instType": "SWAP"})
-        t_res, oi_res = await asyncio.gather(t_req, oi_req, return_exceptions=True)
+        mp_req = self.client.get(f"{OKX_API}/api/v5/public/mark-price", params={"instType": "SWAP"})
+        idx_req = self.client.get(f"{OKX_API}/api/v5/market/index-tickers", params={"quoteCcy": "USDT"})
+        t_res, oi_res, mp_res, idx_res = await asyncio.gather(
+            t_req, oi_req, mp_req, idx_req, return_exceptions=True
+        )
 
         tickers: dict[str, dict] = {}
         ois: dict[str, dict] = {}
+        marks: dict[str, float] = {}
+        indices: dict[str, float] = {}
+
         if isinstance(t_res, httpx.Response) and t_res.status_code == 200:
             tickers = {x["instId"]: x for x in t_res.json().get("data", [])}
         if isinstance(oi_res, httpx.Response) and oi_res.status_code == 200:
             ois = {x["instId"]: x for x in oi_res.json().get("data", [])}
+        if isinstance(mp_res, httpx.Response) and mp_res.status_code == 200:
+            marks = {x["instId"]: float(x.get("markPx") or 0) for x in mp_res.json().get("data", [])}
+        if isinstance(idx_res, httpx.Response) and idx_res.status_code == 200:
+            indices = {x["instId"]: float(x.get("idxPx") or 0) for x in idx_res.json().get("data", [])}
 
-        # Fetch funding rates concurrently for tracked bases that exist in tickers
+        # Throttle funding-rate calls inside Semaphore(6) + 0.15s delay to stay below OKX 20 req / 2s limit
         async def _get_funding(base: str) -> tuple[str, float | None]:
             spec = get_spec(base)
             if spec.okx not in tickers:
                 return base, None
-            try:
-                r = await self.client.get(
-                    f"{OKX_API}/api/v5/public/funding-rate",
-                    params={"instId": spec.okx},
-                )
-                if r.status_code == 200:
-                    data = r.json().get("data", [])
-                    if data:
-                        return base, float(data[0].get("fundingRate") or 0) * 100.0
-            except Exception:
-                pass
+            async with self._sem:
+                try:
+                    r = await self.client.get(
+                        f"{OKX_API}/api/v5/public/funding-rate",
+                        params={"instId": spec.okx},
+                    )
+                    if r.status_code == 200:
+                        data = r.json().get("data", [])
+                        if data:
+                            return base, float(data[0].get("fundingRate") or 0) * 100.0
+                except Exception:
+                    pass
+                finally:
+                    await asyncio.sleep(0.15)
             return base, None
 
         funding_results = await asyncio.gather(*[_get_funding(b) for b in bases])
@@ -77,25 +104,28 @@ class OkxSwapClient:
             if not t:
                 continue
             last_px = float(t.get("last") or 0)
-            if last_px <= 0:
+            mark_px = marks.get(spec.okx) or last_px
+            if mark_px <= 0:
                 continue
+            idx_key = spec.okx.removesuffix("-SWAP")
+            index_px = indices.get(idx_key) or mark_px
+
             oi_item = ois.get(spec.okx, {})
-            oi_ccy = float(oi_item.get("oiCcy") or 0)  # Base coin OI
-            oi_usd = oi_ccy * last_px
-            vol_usd = float(t.get("volCcy24h") or 0) * last_px
+            oi_ccy = float(oi_item.get("oiCcy") or 0)
+            oi_usd = oi_ccy * mark_px
+            vol_usd = float(t.get("volCcy24h") or 0) * mark_px
             funding_pct = funding_map.get(base)
-            if funding_pct is None:
-                funding_pct = 0.0
+            basis_bps = ((mark_px - index_px) / index_px) * 10_000.0 if index_px > 0 else 0.0
 
             out[base] = VenueSnapshot(
                 venue="okx",
                 symbol=spec.okx,
-                mark_price=last_px / spec.okx_scale,
-                index_price=last_px / spec.okx_scale,
-                funding_rate_8h_pct=round(funding_pct, 5),
+                mark_price=mark_px / spec.okx_scale,
+                index_price=index_px / spec.okx_scale,
+                funding_rate_8h_pct=round(funding_pct, 5) if funding_pct is not None else None,
                 open_interest_usd=oi_usd,
                 volume_24h_usd=vol_usd,
-                basis_bps=0.0,
+                basis_bps=round(basis_bps, 2),
             )
         return out
 
@@ -103,13 +133,15 @@ class OkxSwapClient:
 async def stream_okx_liquidations(
     on_event: Callable[[LiveLiquidationEvent], Awaitable[None]],
     stop_event: asyncio.Event,
-    ct_multipliers: dict[str, float] | None = None,
+    okx_client: OkxSwapClient,
 ) -> None:
-    """Subscribe to OKX public SWAP liquidation-orders stream."""
+    """Subscribe to OKX public SWAP liquidation-orders stream with text 'ping' heartbeat."""
     backoff = 1.0
     while not stop_event.is_set():
+        hb_task: asyncio.Task | None = None
         try:
-            async with websockets.connect(OKX_WS, ping_interval=20, ping_timeout=20) as ws:
+            ct_multipliers = await okx_client.fetch_contract_multipliers()
+            async with websockets.connect(OKX_WS, ping_interval=None) as ws:
                 backoff = 1.0
                 await ws.send(
                     json.dumps(
@@ -120,13 +152,27 @@ async def stream_okx_liquidations(
                     )
                 )
                 logger.info("Connected to OKX liquidation-orders WebSocket")
-                async for raw in ws:
-                    if stop_event.is_set():
-                        break
+
+                async def _heartbeat() -> None:
+                    while not stop_event.is_set():
+                        await asyncio.sleep(24.0)
+                        await ws.send("ping")
+
+                hb_task = asyncio.create_task(_heartbeat())
+                while not stop_event.is_set():
+                    raw = await asyncio.wait_for(ws.recv(), timeout=60.0)
+                    if raw == "pong":
+                        continue
                     msg = json.loads(raw)
+                    # Refresh contract multipliers lazily if missing or stale
+                    ct_multipliers = await okx_client.fetch_contract_multipliers()
                     for block in msg.get("data", []):
                         inst_id = block.get("instId", "")
                         if not inst_id.endswith("-USDT-SWAP"):
+                            continue
+                        ct_mult = ct_multipliers.get(inst_id)
+                        if ct_mult is None or ct_mult <= 0:
+                            # Never guess 1.0 on missing ctVal (prevents phantom whale liquidations)
                             continue
                         base = base_from_venue_symbol(inst_id)
                         if not base:
@@ -136,22 +182,21 @@ async def stream_okx_liquidations(
                             sz = float(d.get("sz") or 0)
                             pos_side = d.get("posSide", "")
                             side_raw = d.get("side", "")
-                            # In OKX SWAP: if posSide == 'short' or (posSide == 'net' and side == 'buy'), short was liquidated
                             is_short = pos_side == "short" or (pos_side == "net" and side_raw == "buy")
                             liq_side = "SHORT_LIQ" if is_short else "LONG_LIQ"
                             ts = int(d.get("ts") or 0)
-                            ct_mult = (ct_multipliers or {}).get(inst_id, {"BTC-USDT-SWAP": 0.01, "ETH-USDT-SWAP": 0.1}.get(inst_id, 1.0))
-                            notional = px * sz * ct_mult
+                            qty_base = sz * ct_mult
+                            notional = px * qty_base
                             if notional <= 0:
                                 continue
                             evt = LiveLiquidationEvent(
-                                id=f"okx-{inst_id}-{ts}-{notional:.0f}",
+                                id=f"okx-{inst_id}-{ts}-{next(_liq_seq)}",
                                 venue="okx",
                                 symbol=inst_id,
                                 base=base,
                                 side=liq_side,
                                 price=px,
-                                qty=sz * ct_mult,
+                                qty=qty_base,
                                 notional_usd=round(notional, 2),
                                 timestamp_ms=ts,
                                 is_whale=notional >= 100_000.0,
@@ -163,3 +208,6 @@ async def stream_okx_liquidations(
             logger.warning("OKX WS disconnected (%s), reconnecting in %.1fs", exc, backoff)
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2.0, 30.0)
+        finally:
+            if hb_task:
+                hb_task.cancel()

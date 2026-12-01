@@ -18,15 +18,22 @@ export function EventBacktestCard({
   onDirectionChange,
   onThresholdChange,
 }: EventBacktestCardProps) {
+  const pfDisplay =
+    backtest && backtest.profit_factor >= 9.99 && backtest.total_signals >= 3
+      ? "∞"
+      : backtest
+        ? backtest.profit_factor.toFixed(2)
+        : "0.00";
+
   return (
     <div className="panel p-5 flex flex-col gap-4 h-full">
       <div className="flex flex-wrap items-center justify-between gap-2 hairline-b pb-3">
         <div>
           <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-            Causal 21-Day Event Study
+            Causal 20-Day Event Study
           </h3>
           <p className="text-[11px] text-[var(--text-muted)]">
-            No-lookahead validation on 1h OI, Funding &amp; Taker CVD
+            3-Factor Causal Proxy (OI + Funding + CVD · net of 10 bps fee)
           </p>
         </div>
 
@@ -103,7 +110,7 @@ export function EventBacktestCard({
             <div className="py-1 sm:pl-3">
               <div className="text-[10px] text-[var(--text-muted)]">Profit Factor</div>
               <div className="text-base font-semibold text-[var(--text-primary)] mt-0.5">
-                {backtest.profit_factor.toFixed(2)}
+                {pfDisplay}
               </div>
             </div>
           </div>
@@ -160,7 +167,7 @@ export function EventBacktestCard({
             </div>
           ) : (
             <div className="panel-subtle rounded-md p-6 text-center text-xs text-[var(--text-muted)]">
-              No triggers crossed threshold {threshold} in the last 21 days — lower slider to inspect samples.
+              No triggers crossed threshold {threshold} in the last 20 days — lower slider to inspect samples.
             </div>
           )}
         </>

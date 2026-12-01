@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
-from typing import Callable, Awaitable
+import time
+from typing import Awaitable, Callable
 
 import httpx
 import websockets
@@ -18,16 +20,45 @@ logger = logging.getLogger(__name__)
 BINANCE_FAPI = "https://fapi.binance.com"
 BINANCE_WS = "wss://fstream.binance.com/stream?streams=!forceOrder@arr"
 
+_liq_seq = itertools.count(1)
+
 
 class BinanceFuturesClient:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
+        self._funding_intervals: dict[str, float] = {}
+        self._funding_info_ts: float = 0.0
+
+    async def _ensure_funding_intervals(self) -> dict[str, float]:
+        """Cache Binance per-symbol funding intervals (4h / 8h / etc.) for 1 hour."""
+        now = time.time()
+        if self._funding_intervals and (now - self._funding_info_ts) < 3600.0:
+            return self._funding_intervals
+        try:
+            r = await self.client.get(f"{BINANCE_FAPI}/fapi/v1/fundingInfo")
+            if r.status_code == 200:
+                intervals: dict[str, float] = {}
+                for item in r.json():
+                    sym = item.get("symbol")
+                    hrs = float(item.get("fundingIntervalHours") or 8.0)
+                    if sym and hrs > 0:
+                        intervals[sym] = hrs
+                self._funding_intervals = intervals
+                self._funding_info_ts = now
+        except Exception as exc:
+            logger.debug("Binance fundingInfo fetch failed: %s", exc)
+        return self._funding_intervals
+
+    def _norm_8h(self, raw_rate: float, symbol: str) -> float:
+        interval_hrs = self._funding_intervals.get(symbol, 8.0)
+        return raw_rate * (8.0 / interval_hrs) * 100.0
 
     async def fetch_all_market_snapshots(self, bases: list[str]) -> dict[str, VenueSnapshot]:
-        """Fetch 24h ticker + premiumIndex (mark/index/funding) for all universe symbols in 2 batch calls."""
+        """Fetch 24h ticker + premiumIndex + fundingInfo + live OI across universe."""
         ticker_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr")
         prem_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
-        ticker_res, prem_res = await asyncio.gather(ticker_req, prem_req, return_exceptions=True)
+        info_req = self._ensure_funding_intervals()
+        ticker_res, prem_res, _ = await asyncio.gather(ticker_req, prem_req, info_req, return_exceptions=True)
 
         tickers: dict[str, dict] = {}
         prems: dict[str, dict] = {}
@@ -36,9 +67,10 @@ class BinanceFuturesClient:
         if isinstance(prem_res, httpx.Response) and prem_res.status_code == 200:
             prems = {item["symbol"]: item for item in prem_res.json()}
 
-        # Fetch live open interest per symbol concurrently (lightweight endpoint)
         async def _get_oi(base: str) -> tuple[str, float | None]:
             spec = get_spec(base)
+            if spec.binance not in tickers:
+                return base, None
             try:
                 r = await self.client.get(
                     f"{BINANCE_FAPI}/fapi/v1/openInterest",
@@ -66,7 +98,8 @@ class BinanceFuturesClient:
                 continue
             mark = mark_raw / spec.binance_scale
             index = (index_raw / spec.binance_scale) if index_raw > 0 else mark
-            funding_8h_pct = float(p.get("lastFundingRate", 0) or 0) * 100.0
+            raw_funding = float(p.get("lastFundingRate", 0) or 0)
+            funding_8h_pct = self._norm_8h(raw_funding, spec.binance)
             oi_contracts = oi_map.get(base)
             oi_usd = (oi_contracts * mark_raw) if oi_contracts is not None else 0.0
             vol_usd = float(t.get("quoteVolume", 0) or 0)
@@ -92,22 +125,21 @@ class BinanceFuturesClient:
         )
         r.raise_for_status()
         bars: list[CandleBar] = []
-        cum_cvd = 0.0
         for row in r.json():
             vol = float(row[5])
             taker_buy = float(row[9])
             taker_sell = max(0.0, vol - taker_buy)
-            delta_usd = (taker_buy - taker_sell) * (float(row[4]) / spec.binance_scale) * spec.binance_scale
-            cum_cvd += delta_usd
+            close_raw = float(row[4])
+            delta_usd = (taker_buy - taker_sell) * close_raw
             bars.append(
                 CandleBar(
                     time=int(row[0] // 1000),
                     open=float(row[1]) / spec.binance_scale,
                     high=float(row[2]) / spec.binance_scale,
                     low=float(row[3]) / spec.binance_scale,
-                    close=float(row[4]) / spec.binance_scale,
-                    volume=vol * (float(row[4]) / spec.binance_scale) * spec.binance_scale,
-                    taker_buy_volume=taker_buy * (float(row[4]) / spec.binance_scale) * spec.binance_scale,
+                    close=close_raw / spec.binance_scale,
+                    volume=vol * close_raw,
+                    taker_buy_volume=taker_buy * close_raw,
                     cvd_delta=delta_usd,
                 )
             )
@@ -132,6 +164,7 @@ class BinanceFuturesClient:
 
     async def fetch_funding_history(self, base: str, limit: int = 60) -> list[dict]:
         spec = get_spec(base)
+        await self._ensure_funding_intervals()
         r = await self.client.get(
             f"{BINANCE_FAPI}/fapi/v1/fundingRate",
             params={"symbol": spec.binance, "limit": limit},
@@ -141,7 +174,7 @@ class BinanceFuturesClient:
         return [
             {
                 "time": int(item["fundingTime"] // 1000),
-                "funding_pct": float(item["fundingRate"]) * 100.0,
+                "funding_pct": self._norm_8h(float(item["fundingRate"]), spec.binance),
             }
             for item in r.json()
         ]
@@ -208,21 +241,21 @@ async def stream_binance_liquidations(
                         continue
                     spec = get_spec(base)
                     price = float(order.get("ap") or order.get("p") or 0)
-                    qty = float(order.get("q") or 0)
-                    notional = price * qty
+                    raw_qty = float(order.get("q") or 0)
+                    notional = price * raw_qty
                     norm_price = price / spec.binance_scale
-                    # Binance forceOrder side: BUY means a short position was liquidated (forced buyback)
-                    # SELL means a long position was liquidated (forced sell)
+                    scaled_qty = raw_qty * spec.binance_scale
+                    # Binance forceOrder S="BUY" means short liquidated (forced buyback)
                     liq_side = "SHORT_LIQ" if order.get("S") == "BUY" else "LONG_LIQ"
                     ts = int(order.get("T") or msg.get("data", {}).get("E") or 0)
                     evt = LiveLiquidationEvent(
-                        id=f"bn-{sym}-{ts}-{notional:.0f}",
+                        id=f"bn-{sym}-{ts}-{next(_liq_seq)}",
                         venue="binance",
                         symbol=sym,
                         base=base,
                         side=liq_side,
                         price=norm_price,
-                        qty=qty,
+                        qty=scaled_qty,
                         notional_usd=round(notional, 2),
                         timestamp_ms=ts,
                         is_whale=notional >= 100_000.0,

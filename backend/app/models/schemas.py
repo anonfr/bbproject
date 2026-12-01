@@ -20,7 +20,7 @@ class VenueSnapshot(BaseModel):
     symbol: str
     mark_price: float
     index_price: float | None = None
-    funding_rate_8h_pct: float  # Normalized to 8h % (e.g. -0.015 means -0.015%)
+    funding_rate_8h_pct: float | None = None  # Normalized to 8h %; None if exchange fetch failed
     open_interest_usd: float
     volume_24h_usd: float
     basis_bps: float  # (mark - index) / index * 10000

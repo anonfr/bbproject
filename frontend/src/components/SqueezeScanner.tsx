@@ -15,7 +15,10 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<SortMode>("TOP");
 
-  const cleanQuery = query.trim().toUpperCase().replace("USDT", "");
+  const cleanQuery = query
+    .trim()
+    .toUpperCase()
+    .replace(/(\/USDT|-USDT-SWAP|-USDT|USDT|PERP|\/)/g, "");
 
   const filtered = useMemo(() => {
     return [...rows]

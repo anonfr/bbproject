@@ -7,6 +7,8 @@ import {
   LineStyle,
   createChart,
   type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { CandleBar, LiquidationCluster } from "../types/market";
@@ -70,6 +72,10 @@ export function PriceClusterChart({
 }: PriceClusterChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const cvdSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+  const didInitialZoomRef = useRef(false);
 
   const historyDays = useMemo(() => {
     if (candles.length < 2) return "0d";
@@ -90,9 +96,10 @@ export function PriceClusterChart({
     }
   };
 
+  // Create chart instance only when symbol, interval, or theme changes
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || candles.length === 0) return;
+    if (!el) return;
 
     const isLight = theme === "light";
     const bgColor = isLight ? "#ffffff" : "#111114";
@@ -131,11 +138,6 @@ export function PriceClusterChart({
       width: el.clientWidth,
       height: el.clientHeight,
     });
-    chartRef.current = chart;
-
-    const lastPx = candles[candles.length - 1].close;
-    const precision = lastPx < 0.0001 ? 8 : lastPx < 0.01 ? 6 : lastPx < 1 ? 5 : lastPx < 100 ? 4 : 2;
-    const minMove = Math.pow(10, -precision);
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor,
@@ -143,6 +145,58 @@ export function PriceClusterChart({
       borderVisible: false,
       wickUpColor: upColor,
       wickDownColor: downColor,
+    });
+
+    const cvdSeries = chart.addSeries(HistogramSeries, {
+      priceScaleId: "",
+      priceFormat: { type: "volume" },
+    });
+    cvdSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.85, bottom: 0.0 },
+    });
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candleSeries;
+    cvdSeriesRef.current = cvdSeries;
+    priceLinesRef.current = [];
+    didInitialZoomRef.current = false;
+
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        chart.applyOptions({
+          width: entry.contentRect.width,
+          height: entry.contentRect.height,
+        });
+      }
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      priceLinesRef.current = [];
+      candleSeriesRef.current = null;
+      cvdSeriesRef.current = null;
+      chartRef.current = null;
+      chart.remove();
+    };
+  }, [symbol, interval, theme]);
+
+  // Update candles & liquidation lines in-place to preserve user pan/zoom on auto-refresh
+  useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    const cvdSeries = cvdSeriesRef.current;
+    if (!chart || !candleSeries || !cvdSeries || candles.length === 0) return;
+
+    const isLight = theme === "light";
+    const upColor = isLight ? "#059669" : "#10b981";
+    const downColor = isLight ? "#e11d48" : "#f43f5e";
+
+    const lastPx = candles[candles.length - 1].close;
+    const precision = lastPx < 0.0001 ? 8 : lastPx < 0.01 ? 6 : lastPx < 1 ? 5 : lastPx < 100 ? 4 : 2;
+    const minMove = Math.pow(10, -precision);
+
+    candleSeries.applyOptions({
       priceFormat: { type: "price", precision, minMove },
     });
 
@@ -156,13 +210,6 @@ export function PriceClusterChart({
       }))
     );
 
-    const cvdSeries = chart.addSeries(HistogramSeries, {
-      priceScaleId: "",
-      priceFormat: { type: "volume" },
-    });
-    cvdSeries.priceScale().applyOptions({
-      scaleMargins: { top: 0.85, bottom: 0.0 },
-    });
     cvdSeries.setData(
       candles.map((c) => ({
         time: c.time as UTCTimestamp,
@@ -178,12 +225,18 @@ export function PriceClusterChart({
       }))
     );
 
+    // Clear previous price lines before drawing new spaced clusters
+    for (const line of priceLinesRef.current) {
+      candleSeries.removePriceLine(line);
+    }
+    priceLinesRef.current = [];
+
     const minGap = MIN_GAP_PCT_BY_TF[interval] ?? 2.5;
     const topShort = pickSpacedClusters(clusters, "short_liq", 3, minGap);
     const topLong = pickSpacedClusters(clusters, "long_liq", 3, minGap);
 
     topShort.forEach((c, idx) => {
-      candleSeries.createPriceLine({
+      const line = candleSeries.createPriceLine({
         price: c.price,
         color: idx === 0 ? upColor : isLight ? "rgba(5, 150, 105, 0.5)" : "rgba(16, 185, 129, 0.5)",
         lineWidth: idx === 0 ? 2 : 1,
@@ -191,10 +244,11 @@ export function PriceClusterChart({
         axisLabelVisible: true,
         title: `S-LIQ ${formatUsd(c.estimated_usd)} · ${c.dominant_leverage.split(" ")[0]}`,
       });
+      priceLinesRef.current.push(line);
     });
 
     topLong.forEach((c, idx) => {
-      candleSeries.createPriceLine({
+      const line = candleSeries.createPriceLine({
         price: c.price,
         color: idx === 0 ? downColor : isLight ? "rgba(225, 29, 72, 0.5)" : "rgba(244, 63, 94, 0.5)",
         lineWidth: idx === 0 ? 2 : 1,
@@ -202,29 +256,17 @@ export function PriceClusterChart({
         axisLabelVisible: true,
         title: `L-LIQ ${formatUsd(c.estimated_usd)} · ${c.dominant_leverage.split(" ")[0]}`,
       });
+      priceLinesRef.current.push(line);
     });
 
-    chart.timeScale().setVisibleLogicalRange({
-      from: Math.max(0, candles.length - 160),
-      to: candles.length + 4,
-    });
-
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        chart.applyOptions({
-          width: entry.contentRect.width,
-          height: entry.contentRect.height,
-        });
-      }
-    });
-    ro.observe(el);
-
-    return () => {
-      ro.disconnect();
-      chartRef.current = null;
-      chart.remove();
-    };
-  }, [candles, clusters, symbol, interval, theme]);
+    if (!didInitialZoomRef.current) {
+      didInitialZoomRef.current = true;
+      chart.timeScale().setVisibleLogicalRange({
+        from: Math.max(0, candles.length - 160),
+        to: candles.length + 4,
+      });
+    }
+  }, [candles, clusters, interval, symbol, theme]);
 
   return (
     <div className="panel overflow-hidden flex flex-col">
@@ -308,6 +350,11 @@ export function PriceClusterChart({
           ref={containerRef}
           className={`w-full transition-all ${expanded ? "h-[600px]" : "h-[490px]"}`}
         />
+        {candles.length === 0 && !loading && (
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-[var(--text-muted)]">
+            No OHLCV feed available for this symbol
+          </div>
+        )}
         {loading && (
           <div className="absolute inset-0 bg-[var(--bg-panel)]/70 flex items-center justify-center pointer-events-none">
             <div className="panel px-3 py-1.5 text-xs text-[var(--text-secondary)] font-mono-num">

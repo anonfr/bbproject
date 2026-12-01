@@ -128,11 +128,21 @@ def extract_quant_features(
     if total_oi <= 0:
         total_oi = 1.0
 
-    # OI-weighted funding & basis across all active venues
-    weighted_funding = sum(v.funding_rate_8h_pct * v.open_interest_usd for v in venues) / total_oi
+    # OI-weighted funding & basis across all active venues (skip venues with missing/None funding)
+    valid_funding = [v for v in venues if v.funding_rate_8h_pct is not None]
+    funding_oi = sum(v.open_interest_usd for v in valid_funding)
+    if valid_funding and funding_oi > 0:
+        weighted_funding = (
+            sum((v.funding_rate_8h_pct or 0.0) * v.open_interest_usd for v in valid_funding) / funding_oi
+        )
+    elif valid_funding:
+        weighted_funding = float(np.mean([v.funding_rate_8h_pct or 0.0 for v in valid_funding]))
+    else:
+        weighted_funding = 0.0
+
     avg_basis = sum(v.basis_bps * v.open_interest_usd for v in venues) / total_oi
 
-    funding_vals = [v.funding_rate_8h_pct for v in venues]
+    funding_vals = [v.funding_rate_8h_pct for v in valid_funding if v.funding_rate_8h_pct is not None]
     funding_disp_bps = (max(funding_vals) - min(funding_vals)) * 100.0 if len(funding_vals) >= 2 else 0.0
 
     # Price returns from 15m candles (4 bars = 1h, 16 bars = 4h, 96 bars = 24h)
@@ -146,9 +156,9 @@ def extract_quant_features(
 
     p_1h = _ret(4)
     p_4h = _ret(16)
-    p_24h = _ret(95)
+    p_24h = _ret(96)
 
-    # OI deltas from Binance 15m OI history
+    # OI deltas from 15m OI history
     def _oi_ret(bars_back: int) -> float:
         if len(oi_history) <= bars_back:
             return 0.0
@@ -158,7 +168,7 @@ def extract_quant_features(
 
     oi_1h = _oi_ret(4)
     oi_4h = _oi_ret(16)
-    oi_24h = _oi_ret(min(95, len(oi_history) - 1)) if len(oi_history) > 1 else 0.0
+    oi_24h = _oi_ret(min(96, len(oi_history) - 1)) if len(oi_history) > 1 else 0.0
 
     # Funding z-score vs trailing funding history
     hist_f = [float(x["funding_pct"]) for x in funding_history] if funding_history else [weighted_funding]
@@ -183,12 +193,12 @@ def extract_quant_features(
     net_cvd_4h = sum(b.cvd_delta for b in cvd_bars)
     cvd_slope = float(np.clip(net_cvd_4h / tot_vol_4h, -1.0, 1.0))
 
-    # Top Trader vs Global Retail L/S Divergence
+    # Top Trader vs Global Retail L/S Divergence (symmetric log-ratio)
     top_list = ls_ratios.get("top", [])
     glob_list = ls_ratios.get("global", [])
     top_ls = float(top_list[-1].get("longShortRatio", 1.0)) if top_list else 1.0
     glob_ls = float(glob_list[-1].get("longShortRatio", 1.0)) if glob_list else 1.0
-    divergence = round(top_ls - glob_ls, 3)
+    divergence = round(float(np.log(max(top_ls, 1e-4) / max(glob_ls, 1e-4))), 3)
 
     # Nearest high-intensity liquidation clusters above & below
     short_clusters = [c for c in clusters if c.side == "short_liq" and c.intensity >= 0.30]

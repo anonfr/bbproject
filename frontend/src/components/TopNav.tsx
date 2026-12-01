@@ -2,7 +2,7 @@ import { Moon, RefreshCw, Sun } from "lucide-react";
 import type { LiveLiquidationEvent, ScannerRow } from "../types/market";
 import { formatUsd } from "../utils/format";
 
-export type WorkspaceTab = "terminal" | "intelligence" | "orderflow";
+export type WorkspaceTab = "overview" | "intelligence" | "orderflow";
 export type ThemeMode = "light" | "dark";
 
 interface TopNavProps {
@@ -64,7 +64,7 @@ export function TopNav({
         <nav className="hidden md:flex items-center gap-1 text-xs">
           {(
             [
-              ["terminal", "Terminal"],
+              ["overview", "Overview"],
               ["intelligence", "AI & Backtest"],
               ["orderflow", "Venues & Tape"],
             ] as const
@@ -90,7 +90,8 @@ export function TopNav({
             OI <strong className="text-[var(--text-primary)] font-semibold">{formatUsd(totalOi)}</strong>
           </span>
           <span>
-            Liq Tape <strong className="text-[var(--text-primary)] font-semibold">{formatUsd(tapeTotal)}</strong>
+            Tape ({liquidations.length}){" "}
+            <strong className="text-[var(--text-primary)] font-semibold">{formatUsd(tapeTotal)}</strong>
           </span>
         </div>
 
@@ -124,7 +125,7 @@ export function TopNav({
           onClick={onRefresh}
           disabled={refreshing}
           className="p-1.5 rounded-md panel-subtle hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition cursor-pointer disabled:opacity-50"
-          title="Refresh scanner"
+          title="Refresh scanner & active asset"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
         </button>
