@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     ollama_model: str | None = None
 
     # Polling and caching intervals (sized to stay safely inside exchange rate limits)
-    scanner_refresh_seconds: int = 45
+    scanner_refresh_seconds: int = 60
     http_timeout_seconds: float = 8.0
 
     # Top 24 baseline perpetuals (automatically augmented by full Binance USDT-M discovery)

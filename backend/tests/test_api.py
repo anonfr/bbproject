@@ -753,3 +753,20 @@ def test_scanner_falls_back_to_bybit_discovery_on_binance_418(monkeypatch):
     returned = {r.base for r in rows}
     assert all(b in returned for b in extra_bases)
     assert len(rows) > 24
+
+
+def test_binance_rate_limit_honors_long_retry_after():
+    import httpx
+    import time as _t
+    from app.services.exchanges.binance import BinanceFuturesClient
+
+    bn = BinanceFuturesClient(httpx.AsyncClient())
+    resp = httpx.Response(
+        418,
+        headers={"Retry-After": "1800"},
+        request=httpx.Request("GET", "https://fapi.binance.com/fapi/v1/exchangeInfo"),
+    )
+    before = _t.time()
+    assert bn._check_rate_limit(resp) is True
+    assert bn._is_rate_limited() is True
+    assert bn._rate_limited_until >= before + 1795.0

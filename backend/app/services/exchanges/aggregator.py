@@ -329,13 +329,13 @@ class MarketAggregator:
                 fund_boost = float(np.clip(max_abs_f / 0.02, 0.0, 2.5))
                 tier1_rank_scores.append((base, vol_rank + fund_boost))
 
-            # Pick top 25 Tier-2 deep symbols: always BTC + ETH + top 23 by volume & extreme |funding|
+            # Pick top 16 Tier-2 deep symbols: always BTC + ETH + top 14 by volume & extreme |funding|
             tier1_rank_scores.sort(key=lambda x: x[1], reverse=True)
             deep_list: list[str] = [b for b in ("BTC", "ETH") if b in tier1_venues]
             for b, _ in tier1_rank_scores:
                 if b not in deep_list:
                     deep_list.append(b)
-                if len(deep_list) >= 25:
+                if len(deep_list) >= 16:
                     break
             deep_set = set(deep_list)
 
@@ -363,7 +363,7 @@ class MarketAggregator:
                         self._fetch_oi_history_with_fallback(base, period="15m", limit=96, ref_price=ref_px),
                         self._get_cached_funding_history(base, limit=150),
                         self._get_cached_ls_ratios(base, limit=12),
-                        self._fetch_orderbook_with_fallback(base, limit=100),
+                        self.bybit.fetch_orderbook(base, limit=200),
                         return_exceptions=True,
                     )
 

@@ -38,11 +38,11 @@ class BinanceFuturesClient:
     def _check_rate_limit(self, r: httpx.Response) -> bool:
         if r.status_code not in (418, 429):
             return False
-        raw_retry = r.headers.get("Retry-After")
-        wait_s = 90.0
+        raw_retry = r.headers.get("Retry-After") or r.headers.get("retry-after")
+        wait_s = 120.0
         if raw_retry:
             try:
-                wait_s = max(30.0, min(300.0, float(raw_retry)))
+                wait_s = max(30.0, min(3600.0, float(raw_retry)))
             except ValueError:
                 pass
         already = self._is_rate_limited()
