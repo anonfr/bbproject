@@ -173,7 +173,14 @@ export interface EventBacktestResult {
 export interface AiStrategistThesis {
   symbol: string;
   generated_at: number;
-  engine_mode: "gemini" | "openai" | "quant_reasoning_engine";
+  engine_mode:
+    | "deepseek"
+    | "openrouter"
+    | "groq"
+    | "gemini"
+    | "openai"
+    | "ollama"
+    | "quant_reasoning_engine";
   headline: string;
   bias: "SHORT_SQUEEZE" | "LONG_SQUEEZE" | "NEUTRAL";
   confidence: number;

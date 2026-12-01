@@ -1,4 +1,4 @@
-"""AI Microstructure Strategist: LLM-backed with deterministic quant-reasoning fallback."""
+"""AI Microstructure Strategist: DeepSeek/OpenRouter/Groq/Gemini/OpenAI/Ollama + deterministic fallback."""
 
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ VALID_BIASES = {"SHORT_SQUEEZE", "LONG_SQUEEZE", "NEUTRAL"}
 
 
 def _strip_json_fences(text: str) -> str:
-    cleaned = text.strip()
+    # Strip <think>...</think> blocks emitted by reasoning models like deepseek-reasoner / DeepSeek-R1 first
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
     cleaned = re.sub(r"\s*```$", "", cleaned)
     return cleaned.strip()
@@ -241,11 +242,49 @@ def _validated_llm_thesis(
     )
 
 
+async def _call_openai_compatible(
+    *,
+    mode: str,
+    url: str,
+    api_key: str | None,
+    model: str,
+    system_prompt: str,
+    context: dict,
+    detail: AssetDetailResponse,
+    fallback: AiStrategistThesis,
+    extra_headers: dict[str, str] | None = None,
+) -> AiStrategistThesis | None:
+    headers = {"Content-Type": "application/json", **(extra_headers or {})}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    payload: dict = {
+        "model": model,
+        "temperature": 0.2,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(context)},
+        ],
+    }
+    if mode in ("openai", "deepseek", "groq"):
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        async with httpx.AsyncClient(timeout=18.0) as client:
+            r = await client.post(url, headers=headers, json=payload)
+            if r.status_code == 200:
+                txt = r.json()["choices"][0]["message"]["content"]
+                parsed = json.loads(_strip_json_fences(txt))
+                return _validated_llm_thesis(parsed, mode, detail, fallback)
+            logger.warning("%s strategist returned HTTP %s: %s", mode, r.status_code, r.text[:200])
+    except Exception as exc:
+        logger.warning("%s strategist failed, trying next provider: %s", mode, exc)
+    return None
+
+
 async def generate_ai_thesis(
     detail: AssetDetailResponse,
     backtest: EventBacktestResult | None,
 ) -> AiStrategistThesis:
-    """Use Gemini or OpenAI when configured; seamlessly fall back to deterministic quant reasoning."""
+    """Try configured LLM providers (DeepSeek/OpenRouter/Groq/Gemini/OpenAI/Ollama), else quant engine."""
     context = _build_quant_prompt_context(detail, backtest)
     fallback = _deterministic_quant_thesis(detail, backtest)
 
@@ -258,6 +297,48 @@ async def generate_ai_thesis(
         "regime_diagnosis (str), trigger_zone (str), magnet_targets (list[str]), invalidation_level (str), "
         "trap_warnings (list[str]), execution_playbook (list[str])."
     )
+
+    openai_providers: list[tuple[str, str, str | None, str, dict[str, str] | None]] = []
+    if settings.deepseek_api_key:
+        openai_providers.append(
+            ("deepseek", "https://api.deepseek.com/v1/chat/completions", settings.deepseek_api_key, settings.deepseek_model, None)
+        )
+    if settings.openrouter_api_key:
+        openai_providers.append(
+            (
+                "openrouter",
+                "https://openrouter.ai/api/v1/chat/completions",
+                settings.openrouter_api_key,
+                settings.openrouter_model,
+                {"HTTP-Referer": "https://github.com/anonfr/bbproject", "X-Title": "SqueezeRadar AI"},
+            )
+        )
+    if settings.groq_api_key:
+        openai_providers.append(
+            ("groq", "https://api.groq.com/openai/v1/chat/completions", settings.groq_api_key, settings.groq_model, None)
+        )
+    if settings.openai_api_key:
+        openai_providers.append(
+            ("openai", "https://api.openai.com/v1/chat/completions", settings.openai_api_key, settings.openai_model, None)
+        )
+    if settings.ollama_model:
+        base = settings.ollama_base_url.rstrip("/")
+        openai_providers.append(("ollama", f"{base}/chat/completions", None, settings.ollama_model, None))
+
+    for mode, url, key, model, extra_hdrs in openai_providers:
+        res = await _call_openai_compatible(
+            mode=mode,
+            url=url,
+            api_key=key,
+            model=model,
+            system_prompt=system_prompt,
+            context=context,
+            detail=detail,
+            fallback=fallback,
+            extra_headers=extra_hdrs,
+        )
+        if res is not None:
+            return res
 
     if settings.gemini_api_key:
         try:
@@ -274,7 +355,7 @@ async def generate_ai_thesis(
                 ],
                 "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
             }
-            async with httpx.AsyncClient(timeout=15.0) as client:
+            async with httpx.AsyncClient(timeout=18.0) as client:
                 r = await client.post(url, json=payload)
                 if r.status_code == 200:
                     txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -283,29 +364,5 @@ async def generate_ai_thesis(
                 logger.warning("Gemini strategist returned HTTP %s: %s", r.status_code, r.text[:200])
         except Exception as exc:
             logger.warning("Gemini strategist failed, using quant fallback: %s", exc)
-
-    if settings.openai_api_key:
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                r = await client.post(
-                    "https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.openai_api_key}"},
-                    json={
-                        "model": settings.openai_model,
-                        "response_format": {"type": "json_object"},
-                        "temperature": 0.2,
-                        "messages": [
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": json.dumps(context)},
-                        ],
-                    },
-                )
-                if r.status_code == 200:
-                    txt = r.json()["choices"][0]["message"]["content"]
-                    parsed = json.loads(_strip_json_fences(txt))
-                    return _validated_llm_thesis(parsed, "openai", detail, fallback)
-                logger.warning("OpenAI strategist returned HTTP %s: %s", r.status_code, r.text[:200])
-        except Exception as exc:
-            logger.warning("OpenAI strategist failed, using quant fallback: %s", exc)
 
     return fallback

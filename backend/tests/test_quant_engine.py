@@ -265,3 +265,10 @@ def test_dynamic_scaled_symbol_registration_and_tier1_volume():
     assert row_a.volume_24h_usd == 85_000_000
     ranked_by_vol = sorted([row_a, row_b], key=lambda r: r.volume_24h_usd, reverse=True)
     assert [r.base for r in ranked_by_vol] == ["BTC", "SATS"]
+
+
+def test_strip_think_and_markdown_fences_for_deepseek_models():
+    from app.services.ai.strategist import _strip_json_fences
+
+    raw = '<think>internal chain of thought</think>\n```json\n{"headline": "Test"}\n```'
+    assert _strip_json_fences(raw) == '{"headline": "Test"}'

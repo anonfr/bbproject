@@ -182,7 +182,15 @@ class EventBacktestResult(BaseModel):
 class AiStrategistThesis(BaseModel):
     symbol: str
     generated_at: int
-    engine_mode: Literal["gemini", "openai", "quant_reasoning_engine"]
+    engine_mode: Literal[
+        "deepseek",
+        "openrouter",
+        "groq",
+        "gemini",
+        "openai",
+        "ollama",
+        "quant_reasoning_engine",
+    ]
     headline: str
     bias: Literal["SHORT_SQUEEZE", "LONG_SQUEEZE", "NEUTRAL"]
     confidence: int = Field(ge=0, le=100)
