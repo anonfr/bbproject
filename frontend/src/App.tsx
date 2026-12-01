@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiStrategistPanel } from "./components/AiStrategistPanel";
 import { CrossVenueMatrix } from "./components/CrossVenueMatrix";
 import { EventBacktestCard } from "./components/EventBacktestCard";
@@ -246,6 +246,25 @@ export default function App() {
     ? (livePrice ?? liveMarkPrice ?? detail?.features.price ?? null)
     : (detail?.features.price ?? null);
 
+  const coinLiquidations = useMemo(() => {
+    if (!detail) return [];
+    const seen = new Set<string>();
+    const merged = [];
+    for (const ev of liquidations) {
+      if (ev.base === detail.base && !seen.has(ev.id)) {
+        seen.add(ev.id);
+        merged.push(ev);
+      }
+    }
+    for (const ev of detail.recent_liquidations) {
+      if (!seen.has(ev.id)) {
+        seen.add(ev.id);
+        merged.push(ev);
+      }
+    }
+    return merged;
+  }, [detail, liquidations]);
+
   return (
     <div className="min-h-screen flex flex-col">
       <TopNav
@@ -330,6 +349,9 @@ export default function App() {
                         livePrice={activeDetailLivePrice}
                         tickerConnected={tickerMatchesDetail ? tickerConnected : false}
                         clusters={detail.clusters}
+                        venues={detail.venues}
+                        liquidations={coinLiquidations}
+                        sweptSummary={detail.swept_summary}
                         theme={theme}
                         loading={detailLoading}
                         expanded={chartExpanded}

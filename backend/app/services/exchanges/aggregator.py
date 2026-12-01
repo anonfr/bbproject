@@ -29,7 +29,7 @@ from app.services.exchanges.okx import OkxSwapClient, stream_okx_liquidations
 from app.services.exchanges.symbols import DYNAMIC_SPECS, SPECIAL_SPECS, get_spec
 from app.services.quant.backtester import run_squeeze_event_backtest
 from app.services.quant.features import extract_quant_features, summarize_orderbook
-from app.services.quant.liquidation import estimate_liquidation_clusters
+from app.services.quant.liquidation import estimate_liquidation_clusters, estimate_recent_swept_liquidations
 from app.services.quant.scorer import compute_squeeze_scores
 
 logger = logging.getLogger(__name__)
@@ -119,6 +119,7 @@ class MarketAggregator:
         self.scanner_rows: list[ScannerRow] = []
         self.venue_map: dict[str, list[VenueSnapshot]] = {}
         self.liq_buffer: deque[LiveLiquidationEvent] = deque(maxlen=250)
+        self._liq_by_base: dict[str, deque[LiveLiquidationEvent]] = {}
         self.ws_subscribers: set[asyncio.Queue] = set()
         self.last_refresh_ts: int = 0
         self.stop_event = asyncio.Event()
@@ -178,6 +179,11 @@ class MarketAggregator:
         if self.discovered_bases and evt.base not in self.discovered_bases:
             return
         self.liq_buffer.appendleft(evt)
+        per_coin = self._liq_by_base.get(evt.base)
+        if per_coin is None:
+            per_coin = deque(maxlen=40)
+            self._liq_by_base[evt.base] = per_coin
+        per_coin.appendleft(evt)
         payload = {"type": "liquidation", "data": evt.model_dump()}
         dead: list[asyncio.Queue] = []
         for q in self.ws_subscribers:
@@ -562,7 +568,10 @@ class MarketAggregator:
         else:
             bias = "NEUTRAL"
 
-        recent_liqs = [e for e in self.liq_buffer if e.base == b][:30]
+        recent_liqs = list(self._liq_by_base.get(b) or [e for e in self.liq_buffer if e.base == b])[:40]
+        swept_summary = estimate_recent_swept_liquidations(
+            candles, price, total_oi, chart_oi_hist, interval=interval, recent_bars=8
+        )
         detail = AssetDetailResponse(
             base=b,
             symbol=get_spec(b).binance,
@@ -581,6 +590,7 @@ class MarketAggregator:
             oi_history=chart_oi_hist,
             funding_history=fund_hist,
             recent_liquidations=recent_liqs,
+            swept_summary=swept_summary,
         )
         self._asset_cache[cache_key] = (now, detail)
         return detail

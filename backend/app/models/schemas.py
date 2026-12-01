@@ -130,6 +130,14 @@ class LiveLiquidationEvent(BaseModel):
     is_whale: bool = False
 
 
+class SweptLiquiditySummary(BaseModel):
+    window_bars: int = 8
+    swept_short_usd: float = 0.0
+    swept_long_usd: float = 0.0
+    peak_short_swept_price: float | None = None
+    peak_long_swept_price: float | None = None
+
+
 class AssetDetailResponse(BaseModel):
     base: str
     symbol: str
@@ -148,6 +156,7 @@ class AssetDetailResponse(BaseModel):
     oi_history: list[dict]
     funding_history: list[dict]
     recent_liquidations: list[LiveLiquidationEvent]
+    swept_summary: SweptLiquiditySummary = Field(default_factory=SweptLiquiditySummary)
 
 
 class BacktestTradeSample(BaseModel):

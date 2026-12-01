@@ -121,6 +121,14 @@ export interface LiveLiquidationEvent {
   is_whale: boolean;
 }
 
+export interface SweptLiquiditySummary {
+  window_bars: number;
+  swept_short_usd: number;
+  swept_long_usd: number;
+  peak_short_swept_price: number | null;
+  peak_long_swept_price: number | null;
+}
+
 export interface AssetDetailResponse {
   base: string;
   symbol: string;
@@ -139,6 +147,7 @@ export interface AssetDetailResponse {
   oi_history: Array<{ time: number; oi_contracts: number; oi_usd: number }>;
   funding_history: Array<{ time: number; funding_pct: number }>;
   recent_liquidations: LiveLiquidationEvent[];
+  swept_summary?: SweptLiquiditySummary;
 }
 
 export interface BacktestTradeSample {

@@ -770,3 +770,45 @@ def test_binance_rate_limit_honors_long_retry_after():
     assert bn._check_rate_limit(resp) is True
     assert bn._is_rate_limited() is True
     assert bn._rate_limited_until >= before + 1795.0
+
+
+def test_per_base_liquidation_retention_survives_global_buffer_eviction():
+    import asyncio
+    from app.services.exchanges.aggregator import MarketAggregator
+
+    agg = MarketAggregator()
+    agg.discovered_bases = {"FIGHT", "OTHER"}
+    fight_evt = LiveLiquidationEvent(
+        id="bb-fight-1",
+        venue="bybit",
+        symbol="FIGHTUSDT",
+        base="FIGHT",
+        side="SHORT_LIQ",
+        price=0.02617,
+        qty=500000.0,
+        notional_usd=13085.0,
+        timestamp_ms=1796163000000,
+        is_whale=False,
+    )
+    asyncio.run(agg._on_liquidation(fight_evt))
+    # Evict global 250-item deque with OTHER events
+    for i in range(260):
+        asyncio.run(
+            agg._on_liquidation(
+                LiveLiquidationEvent(
+                    id=f"other-{i}",
+                    venue="binance",
+                    symbol="OTHERUSDT",
+                    base="OTHER",
+                    side="LONG_LIQ",
+                    price=1.0,
+                    qty=100.0,
+                    notional_usd=100.0,
+                    timestamp_ms=1796163001000 + i,
+                    is_whale=False,
+                )
+            )
+        )
+    assert all(e.base != "FIGHT" for e in agg.liq_buffer)
+    assert len(agg._liq_by_base["FIGHT"]) == 1
+    assert agg._liq_by_base["FIGHT"][0].id == "bb-fight-1"

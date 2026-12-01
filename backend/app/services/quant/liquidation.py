@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from app.models.schemas import CandleBar, LiquidationCluster
+from app.models.schemas import CandleBar, LiquidationCluster, SweptLiquiditySummary
 
 
 MAINT_MARGIN = 0.004
@@ -61,6 +61,17 @@ TIMEFRAME_CONFIG: dict[str, dict] = {
 }
 
 
+def _compute_oi_weights(oi_history: list[dict] | None) -> dict[int, float]:
+    weights: dict[int, float] = {}
+    if oi_history and len(oi_history) >= 2:
+        for i in range(1, len(oi_history)):
+            prev_oi = oi_history[i - 1].get("oi_usd", 0) or 1.0
+            cur_oi = oi_history[i].get("oi_usd", 0) or prev_oi
+            delta_pct = (cur_oi - prev_oi) / prev_oi
+            weights[int(oi_history[i]["time"])] = float(np.clip(1.0 + delta_pct * 40.0, 0.45, 2.5))
+    return weights
+
+
 def estimate_liquidation_clusters(
     candles: list[CandleBar],
     current_price: float,
@@ -89,13 +100,7 @@ def estimate_liquidation_clusters(
     eff_bins = num_bins if num_bins is not None else cfg["num_bins"]
     tiers = cfg["tiers"]
 
-    oi_weight_by_ts: dict[int, float] = {}
-    if oi_history and len(oi_history) >= 2:
-        for i in range(1, len(oi_history)):
-            prev_oi = oi_history[i - 1].get("oi_usd", 0) or 1.0
-            cur_oi = oi_history[i].get("oi_usd", 0) or prev_oi
-            delta_pct = (cur_oi - prev_oi) / prev_oi
-            oi_weight_by_ts[int(oi_history[i]["time"])] = float(np.clip(1.0 + delta_pct * 40.0, 0.45, 2.5))
+    oi_weight_by_ts = _compute_oi_weights(oi_history)
 
     vols = np.array([max(b.volume, 1.0) for b in bars], dtype=float)
     median_vol = float(np.median(vols)) or 1.0
@@ -221,3 +226,131 @@ def estimate_liquidation_clusters(
 
     clusters.sort(key=lambda c: c.price)
     return clusters
+
+
+def estimate_recent_swept_liquidations(
+    candles: list[CandleBar],
+    current_price: float,
+    total_oi_usd: float,
+    oi_history: list[dict] | None = None,
+    interval: str = "15m",
+    recent_bars: int = 8,
+) -> SweptLiquiditySummary:
+    """Estimate untouched liquidation pockets that were pierced during the most recent `recent_bars` candles."""
+    if not candles or current_price <= 0 or total_oi_usd <= 0:
+        return SweptLiquiditySummary(window_bars=recent_bars)
+
+    cfg = TIMEFRAME_CONFIG.get(interval, TIMEFRAME_CONFIG["15m"])
+    bars = candles[-cfg["lookback"] :]
+    n = len(bars)
+    w_bars = min(recent_bars, max(1, n - 3))
+    win_start = n - w_bars
+    if win_start < 2:
+        return SweptLiquiditySummary(window_bars=w_bars)
+
+    oi_weight_by_ts = _compute_oi_weights(oi_history)
+
+    vols = np.array([max(b.volume, 1.0) for b in bars], dtype=float)
+    median_vol = float(np.median(vols)) or 1.0
+    eff_range = cfg["range_pct"]
+    eff_bins = cfg["num_bins"]
+    tiers = cfg["tiers"]
+
+    highs = [b.high for b in bars]
+    lows = [b.low for b in bars]
+    win_high = max(highs[win_start:])
+    win_low = min(lows[win_start:])
+    recency_low = 0.35 if interval == "15m" else 0.55
+    recency_weights = np.linspace(recency_low, 1.35, n)
+
+    min_px = max(current_price * (1.0 - eff_range * 1.35), 1e-12)
+    max_px = current_price * (1.0 + eff_range * 1.35)
+    bin_edges = np.linspace(min_px, max_px, eff_bins + 1)
+    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+    swept_short_bins = np.zeros(eff_bins, dtype=float)
+    swept_long_bins = np.zeros(eff_bins, dtype=float)
+
+    unswept_ref_total = 0.0
+    pre_max_after = -1.0
+    pre_min_after = float("inf")
+    in_win_high_after = [0.0] * n
+    in_win_low_after = [float("inf")] * n
+    cur_h = -1.0
+    cur_l = float("inf")
+    for idx in range(n - 1, -1, -1):
+        in_win_high_after[idx] = cur_h
+        in_win_low_after[idx] = cur_l
+        if idx >= win_start:
+            cur_h = max(cur_h, highs[idx])
+            cur_l = min(cur_l, lows[idx])
+
+    pre_win_high_after = [-1.0] * n
+    pre_win_low_after = [float("inf")] * n
+    cur_ph = -1.0
+    cur_pl = float("inf")
+    for idx in range(win_start - 1, -1, -1):
+        pre_win_high_after[idx] = cur_ph
+        pre_win_low_after[idx] = cur_pl
+        cur_ph = max(cur_ph, highs[idx])
+        cur_pl = min(cur_pl, lows[idx])
+
+    for i, bar in enumerate(bars[:-1]):
+        entry_px = (bar.high + bar.low + 2.0 * bar.close) / 4.0
+        vol_factor = float(np.clip(bar.volume / median_vol, 0.3, 3.0))
+        oi_factor = oi_weight_by_ts.get(bar.time, 1.0)
+        buy_ratio = (bar.taker_buy_volume / bar.volume) if bar.volume > 0 else 0.5
+        long_tilt = float(np.clip(0.75 + buy_ratio * 0.5, 0.65, 1.35))
+        short_tilt = float(np.clip(1.25 - buy_ratio * 0.5, 0.65, 1.35))
+        base_w = vol_factor * oi_factor * float(recency_weights[i])
+
+        pre_max_after = pre_win_high_after[i]
+        pre_min_after = pre_win_low_after[i]
+        post_win_h = win_high if i < win_start else in_win_high_after[i]
+        post_win_l = win_low if i < win_start else in_win_low_after[i]
+
+        for lev, lev_w, _ in tiers:
+            move = max(0.005, (1.0 / lev) - MAINT_MARGIN)
+
+            short_liq_px = entry_px * (1.0 + move)
+            if min_px <= short_liq_px <= max_px:
+                raw_w = base_w * lev_w * short_tilt
+                unswept_ref_total += raw_w
+                # Fresh before recent window AND pierced inside recent window
+                if pre_max_after < short_liq_px <= post_win_h:
+                    b_idx = int(np.searchsorted(bin_edges, short_liq_px, side="right") - 1)
+                    if 0 <= b_idx < eff_bins:
+                        swept_short_bins[b_idx] += raw_w
+
+            long_liq_px = entry_px * (1.0 - move)
+            if min_px <= long_liq_px <= max_px:
+                raw_w = base_w * lev_w * long_tilt
+                unswept_ref_total += raw_w
+                if post_win_l <= long_liq_px < pre_min_after:
+                    b_idx = int(np.searchsorted(bin_edges, long_liq_px, side="right") - 1)
+                    if 0 <= b_idx < eff_bins:
+                        swept_long_bins[b_idx] += raw_w
+
+    swept_short_w = float(swept_short_bins.sum())
+    swept_long_w = float(swept_long_bins.sum())
+    if unswept_ref_total <= 0 or (swept_short_w <= 0 and swept_long_w <= 0):
+        return SweptLiquiditySummary(window_bars=w_bars)
+
+    effective_pool = total_oi_usd * (0.36 if interval == "15m" else 0.48)
+    round_dp = 8 if current_price < 0.01 else 6 if current_price < 1 else 4 if current_price < 100 else 2
+    peak_short_px = (
+        round(float(bin_centers[int(np.argmax(swept_short_bins))]), round_dp)
+        if swept_short_w > 0
+        else None
+    )
+    peak_long_px = (
+        round(float(bin_centers[int(np.argmax(swept_long_bins))]), round_dp)
+        if swept_long_w > 0
+        else None
+    )
+    return SweptLiquiditySummary(
+        window_bars=w_bars,
+        swept_short_usd=round((swept_short_w / unswept_ref_total) * effective_pool, 0),
+        swept_long_usd=round((swept_long_w / unswept_ref_total) * effective_pool, 0),
+        peak_short_swept_price=peak_short_px,
+        peak_long_swept_price=peak_long_px,
+    )

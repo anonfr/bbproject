@@ -335,3 +335,41 @@ def test_swept_liquidity_shrinks_effective_pool_usd():
     swept_total = sum(c.estimated_usd for c in swept_clusters)
     assert fresh_total > 0 and swept_total > 0
     assert swept_total < fresh_total * 0.5
+
+
+def test_estimate_recent_swept_liquidations_detects_breakout_squeeze():
+    from app.services.quant.liquidation import estimate_recent_swept_liquidations
+
+    # Sideways base around $0.024 followed by an upside squeeze blast through $0.02617 -> $0.02811
+    bars = [
+        CandleBar(
+            time=1700000000 + i * 900,
+            open=0.0240,
+            high=0.0241,
+            low=0.02395,
+            close=0.0240,
+            volume=500_000.0,
+            taker_buy_volume=250_000.0,
+            cvd_delta=0.0,
+        )
+        for i in range(40)
+    ]
+    bars.append(
+        CandleBar(
+            time=1700000000 + 40 * 900,
+            open=0.0241,
+            high=0.0285,
+            low=0.0240,
+            close=0.0281,
+            volume=4_000_000.0,
+            taker_buy_volume=3_200_000.0,
+            cvd_delta=2_400_000.0,
+        )
+    )
+    summary = estimate_recent_swept_liquidations(
+        bars, current_price=0.0281, total_oi_usd=10_000_000.0, interval="15m", recent_bars=4
+    )
+    assert summary.swept_short_usd > 0
+    assert summary.peak_short_swept_price is not None
+    assert 0.0241 < summary.peak_short_swept_price <= 0.0285
+    assert summary.swept_long_usd == 0.0
