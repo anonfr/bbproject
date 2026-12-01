@@ -707,3 +707,49 @@ def test_bybit_oi_and_funding_fallback_scaling(monkeypatch):
     fallback_fund = asyncio.run(agg._get_cached_funding_history("PEPE", limit=50))
     assert len(fallback_oi) == 2 and abs(fallback_oi[0]["oi_usd"] - 12.0) < 1e-9
     assert len(fallback_fund) == 2 and round(fallback_fund[1]["funding_pct"], 6) == 0.04
+
+
+def test_scanner_falls_back_to_bybit_discovery_on_binance_418(monkeypatch):
+    import asyncio
+    from app.services.exchanges.aggregator import MarketAggregator
+
+    agg = MarketAggregator()
+    extra_bases = ["ZRO", "BERA", "IP", "KAITO", "OM", "MOVE"]
+
+    monkeypatch.setattr(agg.binance, "fetch_active_usdt_perps", lambda: asyncio.sleep(0, result=[]))
+    monkeypatch.setattr(agg.bybit, "discover_active_usdt_perps", lambda: asyncio.sleep(0, result=extra_bases))
+    monkeypatch.setattr(agg.binance, "fetch_all_market_snapshots", lambda *a, **kw: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(
+        agg.bybit,
+        "fetch_all_market_snapshots",
+        lambda bases: asyncio.sleep(
+            0,
+            result={
+                b: VenueSnapshot(
+                    venue="bybit",
+                    symbol=f"{b}USDT",
+                    mark_price=10.0,
+                    index_price=10.0,
+                    funding_rate_8h_pct=-0.01,
+                    open_interest_usd=50_000_000.0,
+                    volume_24h_usd=100_000_000.0,
+                    basis_bps=0.0,
+                )
+                for b in bases
+            },
+        ),
+    )
+    monkeypatch.setattr(agg.okx, "fetch_all_market_snapshots", lambda *a, **kw: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(agg.hyperliquid, "fetch_all_market_snapshots", lambda *a, **kw: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(agg.binance, "fetch_open_interest_map", lambda bases: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(agg.okx, "fetch_funding_map", lambda bases: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(agg, "_fetch_klines_with_fallback", lambda *a, **kw: asyncio.sleep(0, result=[]))
+    monkeypatch.setattr(agg, "_fetch_oi_history_with_fallback", lambda *a, **kw: asyncio.sleep(0, result=[]))
+    monkeypatch.setattr(agg, "_get_cached_funding_history", lambda *a, **kw: asyncio.sleep(0, result=[]))
+    monkeypatch.setattr(agg, "_get_cached_ls_ratios", lambda *a, **kw: asyncio.sleep(0, result={}))
+    monkeypatch.setattr(agg, "_fetch_orderbook_with_fallback", lambda *a, **kw: asyncio.sleep(0, result=None))
+
+    rows = asyncio.run(agg.refresh_scanner())
+    returned = {r.base for r in rows}
+    assert all(b in returned for b in extra_bases)
+    assert len(rows) > 24

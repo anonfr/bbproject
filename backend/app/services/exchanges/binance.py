@@ -30,14 +30,38 @@ class BinanceFuturesClient:
         self._funding_info_ts: float = 0.0
         self._active_bases: list[str] = []
         self._exchange_info_ts: float = 0.0
+        self._rate_limited_until: float = 0.0
+
+    def _is_rate_limited(self) -> bool:
+        return time.time() < self._rate_limited_until
+
+    def _check_rate_limit(self, r: httpx.Response) -> bool:
+        if r.status_code not in (418, 429):
+            return False
+        raw_retry = r.headers.get("Retry-After")
+        wait_s = 90.0
+        if raw_retry:
+            try:
+                wait_s = max(30.0, min(300.0, float(raw_retry)))
+            except ValueError:
+                pass
+        already = self._is_rate_limited()
+        self._rate_limited_until = max(self._rate_limited_until, time.time() + wait_s)
+        if not already:
+            logger.warning("Binance Futures HTTP %s rate limit; pausing Binance REST for %.0fs (using fallback venues)", r.status_code, wait_s)
+        return True
 
     async def fetch_active_usdt_perps(self) -> list[str]:
         """Discover all active TRADING USDT-M perpetual contracts on Binance Futures (cached 1h)."""
         now = time.time()
         if self._active_bases and (now - self._exchange_info_ts) < 3600.0:
             return self._active_bases
+        if self._is_rate_limited():
+            return self._active_bases
         try:
             r = await self.client.get(f"{BINANCE_FAPI}/fapi/v1/exchangeInfo")
+            if self._check_rate_limit(r):
+                return self._active_bases
             if r.status_code == 200:
                 bases: list[str] = []
                 seen: set[str] = set()
@@ -68,8 +92,12 @@ class BinanceFuturesClient:
         now = time.time()
         if self._funding_intervals and (now - self._funding_info_ts) < 3600.0:
             return self._funding_intervals
+        if self._is_rate_limited():
+            return self._funding_intervals
         try:
             r = await self.client.get(f"{BINANCE_FAPI}/fapi/v1/fundingInfo")
+            if self._check_rate_limit(r):
+                return self._funding_intervals
             if r.status_code == 200:
                 intervals: dict[str, float] = {}
                 for item in r.json():
@@ -93,6 +121,8 @@ class BinanceFuturesClient:
         deep_bases: set[str] | None = None,
     ) -> dict[str, VenueSnapshot]:
         """Fetch 24h ticker + premiumIndex + fundingInfo across all bases, and per-symbol OI only for deep_bases."""
+        if self._is_rate_limited():
+            return {}
         ticker_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr")
         prem_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
         info_req = self._ensure_funding_intervals()
@@ -100,10 +130,16 @@ class BinanceFuturesClient:
 
         tickers: dict[str, dict] = {}
         prems: dict[str, dict] = {}
-        if isinstance(ticker_res, httpx.Response) and ticker_res.status_code == 200:
-            tickers = {item["symbol"]: item for item in ticker_res.json()}
-        if isinstance(prem_res, httpx.Response) and prem_res.status_code == 200:
-            prems = {item["symbol"]: item for item in prem_res.json()}
+        if isinstance(ticker_res, httpx.Response):
+            self._check_rate_limit(ticker_res)
+            if ticker_res.status_code == 200:
+                tickers = {item["symbol"]: item for item in ticker_res.json()}
+        if isinstance(prem_res, httpx.Response):
+            self._check_rate_limit(prem_res)
+            if prem_res.status_code == 200:
+                prems = {item["symbol"]: item for item in prem_res.json()}
+        if self._is_rate_limited():
+            return {}
 
         # Cap per-symbol /openInterest calls strictly to deep_bases (<= 25) to avoid rate limits
         target_oi_bases = list(deep_bases) if deep_bases is not None else bases[:25]
@@ -163,9 +199,13 @@ class BinanceFuturesClient:
 
     async def fetch_open_interest_map(self, bases: list[str]) -> dict[str, float]:
         """Fetch live Open Interest contracts for a bounded list of deep-scored symbols."""
+        if self._is_rate_limited():
+            return {}
         sem = asyncio.Semaphore(10)
 
         async def _get_oi(base: str) -> tuple[str, float | None]:
+            if self._is_rate_limited():
+                return base, None
             spec = get_spec(base)
             async with sem:
                 try:
@@ -173,6 +213,8 @@ class BinanceFuturesClient:
                         f"{BINANCE_FAPI}/fapi/v1/openInterest",
                         params={"symbol": spec.binance},
                     )
+                    if self._check_rate_limit(r):
+                        return base, None
                     if r.status_code == 200:
                         return base, float(r.json()["openInterest"])
                 except Exception:
@@ -183,11 +225,15 @@ class BinanceFuturesClient:
         return {b: oi for b, oi in results if oi is not None}
 
     async def fetch_klines(self, base: str, interval: str = "15m", limit: int = 200) -> list[CandleBar]:
+        if self._is_rate_limited():
+            return []
         spec = get_spec(base)
         r = await self.client.get(
             f"{BINANCE_FAPI}/fapi/v1/klines",
             params={"symbol": spec.binance, "interval": interval, "limit": limit},
         )
+        if self._check_rate_limit(r):
+            return []
         r.raise_for_status()
         bars: list[CandleBar] = []
         for row in r.json():
@@ -205,12 +251,14 @@ class BinanceFuturesClient:
         return bars
 
     async def fetch_oi_history(self, base: str, period: str = "15m", limit: int = 96) -> list[dict]:
+        if self._is_rate_limited():
+            return []
         spec = get_spec(base)
         r = await self.client.get(
             f"{BINANCE_FAPI}/futures/data/openInterestHist",
             params={"symbol": spec.binance, "period": period, "limit": limit},
         )
-        if r.status_code != 200:
+        if self._check_rate_limit(r) or r.status_code != 200:
             return []
         return [
             {
@@ -222,13 +270,17 @@ class BinanceFuturesClient:
         ]
 
     async def fetch_funding_history(self, base: str, limit: int = 60) -> list[dict]:
+        if self._is_rate_limited():
+            return []
         spec = get_spec(base)
         await self._ensure_funding_intervals()
+        if self._is_rate_limited():
+            return []
         r = await self.client.get(
             f"{BINANCE_FAPI}/fapi/v1/fundingRate",
             params={"symbol": spec.binance, "limit": limit},
         )
-        if r.status_code != 200:
+        if self._check_rate_limit(r) or r.status_code != 200:
             return []
         return [
             {
@@ -239,6 +291,8 @@ class BinanceFuturesClient:
         ]
 
     async def fetch_long_short_ratios(self, base: str, period: str = "15m", limit: int = 48) -> dict:
+        if self._is_rate_limited():
+            return {"top": [], "global": [], "taker": []}
         spec = get_spec(base)
         top_req = self.client.get(
             f"{BINANCE_FAPI}/futures/data/topLongShortPositionRatio",
@@ -254,6 +308,10 @@ class BinanceFuturesClient:
         )
         top_r, glob_r, taker_r = await asyncio.gather(top_req, glob_req, taker_req, return_exceptions=True)
 
+        for resp in (top_r, glob_r, taker_r):
+            if isinstance(resp, httpx.Response):
+                self._check_rate_limit(resp)
+
         top_list = top_r.json() if isinstance(top_r, httpx.Response) and top_r.status_code == 200 else []
         glob_list = glob_r.json() if isinstance(glob_r, httpx.Response) and glob_r.status_code == 200 else []
         taker_list = taker_r.json() if isinstance(taker_r, httpx.Response) and taker_r.status_code == 200 else []
@@ -264,11 +322,15 @@ class BinanceFuturesClient:
         }
 
     async def fetch_orderbook(self, base: str, limit: int = 500) -> dict:
+        if self._is_rate_limited():
+            return {}
         spec = get_spec(base)
         r = await self.client.get(
             f"{BINANCE_FAPI}/fapi/v1/depth",
             params={"symbol": spec.binance, "limit": limit},
         )
+        if self._check_rate_limit(r):
+            return {}
         r.raise_for_status()
         data = r.json()
         bids = [[float(p) / spec.binance_scale, float(q) * spec.binance_scale] for p, q in data.get("bids", [])]

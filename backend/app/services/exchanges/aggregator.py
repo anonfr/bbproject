@@ -294,6 +294,8 @@ class MarketAggregator:
     async def refresh_scanner(self) -> list[ScannerRow]:
         async with self._refresh_lock:
             discovered = await self.binance.fetch_active_usdt_perps()
+            if not discovered:
+                discovered = await self.bybit.discover_active_usdt_perps()
             all_bases = list(dict.fromkeys([*settings.universe, *discovered]))
             self.discovered_bases = set(all_bases)
 
@@ -361,7 +363,7 @@ class MarketAggregator:
                         self._fetch_oi_history_with_fallback(base, period="15m", limit=96, ref_price=ref_px),
                         self._get_cached_funding_history(base, limit=150),
                         self._get_cached_ls_ratios(base, limit=12),
-                        self._fetch_orderbook_with_fallback(base, limit=500),
+                        self._fetch_orderbook_with_fallback(base, limit=100),
                         return_exceptions=True,
                     )
 

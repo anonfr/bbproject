@@ -90,6 +90,8 @@ def _extract_scaled_base(binance_sym: str) -> tuple[str, float]:
     core = s.removesuffix("USDT")
     if core.startswith("1000000") and len(core) > 7:
         return core[7:], 1_000_000.0
+    if core.startswith("10000") and len(core) > 5:
+        return core[5:], 10_000.0
     if core.startswith("1000") and len(core) > 4:
         return core[4:], 1000.0
     return core, 1.0

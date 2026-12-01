@@ -131,10 +131,11 @@ class BybitLinearClient:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
         self._funding_intervals: dict[str, float] = {}
+        self._active_bases: list[str] = []
         self._info_ts: float = 0.0
 
     async def _ensure_funding_intervals(self) -> dict[str, float]:
-        """Cache Bybit per-symbol funding intervals in hours (from minutes) for 1 hour."""
+        """Cache Bybit per-symbol funding intervals and active USDT linear bases for 1 hour."""
         now = time.time()
         if self._funding_intervals and (now - self._info_ts) < 3600.0:
             return self._funding_intervals
@@ -144,17 +145,38 @@ class BybitLinearClient:
                 params={"category": "linear", "limit": 1000},
             )
             if r.status_code == 200 and r.json().get("retCode") == 0:
+                from app.services.exchanges.symbols import register_binance_symbol
+
                 intervals: dict[str, float] = {}
+                bases: list[str] = []
+                seen: set[str] = set()
                 for item in r.json().get("result", {}).get("list", []):
-                    sym = item.get("symbol")
+                    sym = item.get("symbol", "")
                     mins = float(item.get("fundingInterval") or 480.0)
                     if sym and mins > 0:
                         intervals[sym] = mins / 60.0
+                    if (
+                        sym
+                        and item.get("contractType") == "LinearPerpetual"
+                        and item.get("quoteCoin") == "USDT"
+                        and item.get("status") == "Trading"
+                    ):
+                        base = register_binance_symbol(sym)
+                        if base not in seen:
+                            seen.add(base)
+                            bases.append(base)
                 self._funding_intervals = intervals
+                if bases:
+                    self._active_bases = bases
                 self._info_ts = now
         except Exception as exc:
             logger.debug("Bybit instruments-info fetch failed: %s", exc)
         return self._funding_intervals
+
+    async def discover_active_usdt_perps(self) -> list[str]:
+        """Discover active Bybit USDT linear perps as a fallback when Binance exchangeInfo is unavailable."""
+        await self._ensure_funding_intervals()
+        return self._active_bases
 
     def _norm_8h(self, raw_rate: float, symbol: str) -> float:
         interval_hrs = self._funding_intervals.get(symbol, 8.0)
