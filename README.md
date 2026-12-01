@@ -4,10 +4,10 @@
 **SqueezeRadar AI** is a real-time, multi-exchange crypto derivatives microstructure terminal that aggregates live market data across **Binance Futures, Bybit Linear, OKX Perpetual Swaps, and Hyperliquid (on-chain)** — requiring **zero exchange API keys** — to detect trapped leverage, estimate untouched liquidation magnet clusters, validate signal edge via a causal historical event-study backtester, and synthesize actionable trade theses.
 
 ### Light Mode (Default)
-![SqueezeRadar AI Light Mode](docs/screenshots/light-mode.jpg)
+![SqueezeRadar AI Light Mode](docs/screenshots/light.png)
 
 ### Dark Mode
-![SqueezeRadar AI Dark Mode](docs/screenshots/dark-mode.jpg)
+![SqueezeRadar AI Dark Mode](docs/screenshots/dark.png)
 
 ---
 
