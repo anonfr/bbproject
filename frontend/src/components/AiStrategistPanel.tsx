@@ -255,6 +255,11 @@ export function AiStrategistPanel({
         </div>
       ) : (
         <div className="space-y-4">
+          {thesis.fallback_note && (
+            <div className="px-3 py-1.5 rounded-md panel-subtle text-[11px] text-amber-600 dark:text-amber-400">
+              {thesis.fallback_note}
+            </div>
+          )}
           <div className="flex items-start justify-between gap-4">
             <div>
               <div className="text-sm font-semibold text-[var(--text-primary)]">{thesis.headline}</div>

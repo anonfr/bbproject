@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -288,7 +289,7 @@ async def _call_gemini(
     context: dict,
     detail: AssetDetailResponse,
     fallback: AiStrategistThesis,
-) -> AiStrategistThesis | None:
+) -> tuple[AiStrategistThesis | None, str | None]:
     models_to_try = [model]
     if model != "gemini-3.8-flash":
         models_to_try.append("gemini-3.8-flash")
@@ -302,21 +303,29 @@ async def _call_gemini(
         ],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
     }
+    last_err: str | None = None
     try:
         async with httpx.AsyncClient(timeout=18.0) as client:
             for m in models_to_try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
-                r = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
-                if r.status_code == 200:
-                    txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = json.loads(_strip_json_fences(txt))
-                    return _validated_llm_thesis(parsed, "gemini", detail, fallback)
-                logger.warning("Gemini strategist (%s) returned HTTP %s: %s", m, r.status_code, r.text[:200])
-                if r.status_code != 404:
+                for attempt in range(3):
+                    r = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
+                    if r.status_code == 200:
+                        txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                        parsed = json.loads(_strip_json_fences(txt))
+                        return _validated_llm_thesis(parsed, "gemini", detail, fallback), None
+                    last_err = f"Gemini ({m}) returned HTTP {r.status_code}"
+                    logger.warning("Gemini strategist (%s) returned HTTP %s: %s", m, r.status_code, r.text[:200])
+                    if r.status_code in (503, 429) and attempt < 2:
+                        await asyncio.sleep(0.8 * (attempt + 1))
+                        continue
+                    break
+                if last_err and "404" not in last_err:
                     break
     except Exception as exc:
+        last_err = f"Gemini error: {exc}"
         logger.warning("Gemini strategist failed, trying next provider: %s", exc)
-    return None
+    return None, last_err
 
 
 async def generate_ai_thesis(
@@ -352,7 +361,7 @@ async def generate_ai_thesis(
         if provider == "gemini":
             key = clean_key or settings.gemini_api_key
             if key:
-                res = await _call_gemini(
+                res, err = await _call_gemini(
                     api_key=key,
                     model=clean_model or settings.gemini_model,
                     system_prompt=system_prompt,
@@ -362,6 +371,8 @@ async def generate_ai_thesis(
                 )
                 if res is not None:
                     return res
+                if err:
+                    fallback.fallback_note = f"{err} — showing Quant Engine fallback"
             return fallback
 
         provider_endpoints: dict[str, tuple[str, str | None, str, dict[str, str] | None]] = {
@@ -457,7 +468,7 @@ async def generate_ai_thesis(
             return res
 
     if settings.gemini_api_key:
-        res = await _call_gemini(
+        res, err = await _call_gemini(
             api_key=settings.gemini_api_key,
             model=settings.gemini_model,
             system_prompt=system_prompt,
@@ -467,5 +478,7 @@ async def generate_ai_thesis(
         )
         if res is not None:
             return res
+        if err:
+            fallback.fallback_note = f"{err} — showing Quant Engine fallback"
 
     return fallback

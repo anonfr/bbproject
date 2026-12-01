@@ -217,3 +217,4 @@ class AiStrategistThesis(BaseModel):
     trap_warnings: list[str]
     execution_playbook: list[str]
     cited_metrics: dict[str, str]
+    fallback_note: str | None = None

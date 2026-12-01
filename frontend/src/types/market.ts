@@ -207,4 +207,5 @@ export interface AiStrategistThesis {
   trap_warnings: string[];
   execution_playbook: string[];
   cited_metrics: Record<string, string>;
+  fallback_note?: string | null;
 }
