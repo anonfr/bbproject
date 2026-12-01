@@ -49,7 +49,7 @@ const PROVIDER_META: Record<
   },
   gemini: {
     label: "Google Gemini (Free Tier)",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-3.8-flash",
     needsKey: true,
     keyUrl: "https://aistudio.google.com/apikey",
     keyHint: "Free Google AI Studio key.",

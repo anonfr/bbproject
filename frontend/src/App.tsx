@@ -45,7 +45,13 @@ export default function App() {
   const [aiConfig, setAiConfig] = useState<UserAiConfig>(() => {
     try {
       const raw = localStorage.getItem("sr_ai_config");
-      if (raw) return { ...DEFAULT_AI_CONFIG, ...JSON.parse(raw) };
+      if (raw) {
+        const parsed = { ...DEFAULT_AI_CONFIG, ...JSON.parse(raw) };
+        if (parsed.provider === "gemini" && parsed.model === "gemini-2.5-flash") {
+          parsed.model = "gemini-3.8-flash";
+        }
+        return parsed;
+      }
     } catch {
       // ignore invalid storage
     }

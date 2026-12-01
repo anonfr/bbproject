@@ -289,27 +289,31 @@ async def _call_gemini(
     detail: AssetDetailResponse,
     fallback: AiStrategistThesis,
 ) -> AiStrategistThesis | None:
+    models_to_try = [model]
+    if model != "gemini-3.8-flash":
+        models_to_try.append("gemini-3.8-flash")
+
+    payload = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": f"{system_prompt}\n\nDATA:\n{json.dumps(context)}"}],
+            }
+        ],
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+    }
     try:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent?key={api_key}"
-        )
-        payload = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [{"text": f"{system_prompt}\n\nDATA:\n{json.dumps(context)}"}],
-                }
-            ],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
-        }
         async with httpx.AsyncClient(timeout=18.0) as client:
-            r = await client.post(url, json=payload)
-            if r.status_code == 200:
-                txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                parsed = json.loads(_strip_json_fences(txt))
-                return _validated_llm_thesis(parsed, "gemini", detail, fallback)
-            logger.warning("Gemini strategist returned HTTP %s: %s", r.status_code, r.text[:200])
+            for m in models_to_try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
+                r = await client.post(url, headers={"x-goog-api-key": api_key}, json=payload)
+                if r.status_code == 200:
+                    txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed = json.loads(_strip_json_fences(txt))
+                    return _validated_llm_thesis(parsed, "gemini", detail, fallback)
+                logger.warning("Gemini strategist (%s) returned HTTP %s: %s", m, r.status_code, r.text[:200])
+                if r.status_code != 404:
+                    break
     except Exception as exc:
         logger.warning("Gemini strategist failed, trying next provider: %s", exc)
     return None
