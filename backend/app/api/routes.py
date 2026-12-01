@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from fastapi import APIRouter, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 
 from app.models.schemas import (
     AiStrategistThesis,
+    AnalyzeRequest,
     AssetDetailResponse,
     EventBacktestResult,
     LiveLiquidationEvent,
@@ -84,11 +85,22 @@ async def analyze_asset(
     direction: str | None = Query(None, pattern="^(SHORT_SQUEEZE|LONG_SQUEEZE)$"),
     threshold: float = Query(40.0, ge=20.0, le=85.0),
     force: bool = Query(False),
+    body: AnalyzeRequest | None = Body(default=None),
 ) -> AiStrategistThesis:
     agg = request.app.state.aggregator
+    cfg = body or AnalyzeRequest()
     try:
         if hasattr(agg, "analyze_asset"):
-            return await agg.analyze_asset(base, direction=direction, threshold=threshold, force=force)
+            return await agg.analyze_asset(
+                base,
+                direction=direction,
+                threshold=threshold,
+                force=force,
+                provider=cfg.provider,
+                model=cfg.model,
+                api_key=cfg.api_key,
+                ollama_base_url=cfg.ollama_base_url,
+            )
         # Compatibility path for test doubles implementing get_asset_detail + run_backtest
         from app.services.ai.strategist import generate_ai_thesis
 

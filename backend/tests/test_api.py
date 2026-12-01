@@ -294,7 +294,7 @@ def test_analyze_force_flag_bypasses_ai_cache(monkeypatch):
 
     calls = 0
 
-    async def _fake_ai(d, bt):
+    async def _fake_ai(d, bt, **kwargs):
         nonlocal calls
         calls += 1
         from app.models.schemas import AiStrategistThesis
@@ -329,3 +329,97 @@ def test_analyze_force_flag_bypasses_ai_cache(monkeypatch):
     assert r1.json()["headline"] == "Thesis #1"
     assert r2.json()["headline"] == "Thesis #1"  # Cached
     assert r3.json()["headline"] == "Thesis #2"  # Force bypassed cache
+
+
+def test_in_ui_byok_provider_override(monkeypatch):
+    from app.services.exchanges.aggregator import MarketAggregator
+
+    agg = MarketAggregator()
+    agg.venue_map["BTC"] = [
+        VenueSnapshot(
+            venue="binance",
+            symbol="BTCUSDT",
+            mark_price=60000.0,
+            index_price=60000.0,
+            funding_rate_8h_pct=-0.02,
+            open_interest_usd=5_000_000_000.0,
+            volume_24h_usd=10_000_000_000.0,
+            basis_bps=0.0,
+        )
+    ]
+    candles = [
+        CandleBar(
+            time=1796000000 + i * 900,
+            open=59900.0,
+            high=60100.0,
+            low=59800.0,
+            close=60000.0,
+            volume=10_000_000.0,
+            taker_buy_volume=6_000_000.0,
+            cvd_delta=2_000_000.0,
+        )
+        for i in range(60)
+    ]
+
+    async def _fake_perps():
+        return ["BTC"]
+
+    async def _fake_klines(*args, **kwargs):
+        return candles
+
+    async def _fake_oi_hist(*args, **kwargs):
+        return [{"time": candles[-1].time, "oi_contracts": 80_000.0, "oi_usd": 5_000_000_000.0}]
+
+    async def _fake_fund_hist(*args, **kwargs):
+        return [{"time": candles[-1].time, "funding_pct": -0.01}]
+
+    async def _fake_ls(*args, **kwargs):
+        return {}
+
+    async def _fake_ob(*args, **kwargs):
+        return {"bids": [[59900.0, 50.0]], "asks": [[60100.0, 20.0]]}
+
+    captured: dict = {}
+
+    async def _fake_openai_compat(**kwargs):
+        captured.update(kwargs)
+        from app.models.schemas import AiStrategistThesis
+
+        return AiStrategistThesis(
+            symbol="BTCUSDT",
+            generated_at=1796077000,
+            engine_mode=kwargs["mode"],
+            headline="DeepSeek UI Override Thesis",
+            bias="SHORT_SQUEEZE",
+            confidence=82,
+            regime_diagnosis="diag",
+            trigger_zone="trig",
+            magnet_targets=["t1"],
+            invalidation_level="inv",
+            trap_warnings=["warn"],
+            execution_playbook=["step1"],
+            cited_metrics={},
+        )
+
+    monkeypatch.setattr(agg.binance, "fetch_active_usdt_perps", _fake_perps)
+    monkeypatch.setattr(agg, "_fetch_klines_with_fallback", _fake_klines)
+    monkeypatch.setattr(agg.binance, "fetch_oi_history", _fake_oi_hist)
+    monkeypatch.setattr(agg, "_get_cached_funding_history", _fake_fund_hist)
+    monkeypatch.setattr(agg, "_get_cached_ls_ratios", _fake_ls)
+    monkeypatch.setattr(agg, "_fetch_orderbook_with_fallback", _fake_ob)
+    monkeypatch.setattr("app.services.ai.strategist._call_openai_compatible", _fake_openai_compat)
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.aggregator = agg
+    client = TestClient(app)
+
+    res = client.post(
+        "/api/analyze/BTC?direction=SHORT_SQUEEZE&threshold=40",
+        json={"provider": "deepseek", "model": "deepseek-reasoner", "api_key": "sk-user-ui-key"},
+    )
+    assert res.status_code == 200
+    assert res.json()["engine_mode"] == "deepseek"
+    assert res.json()["headline"] == "DeepSeek UI Override Thesis"
+    assert captured["api_key"] == "sk-user-ui-key"
+    assert captured["model"] == "deepseek-reasoner"

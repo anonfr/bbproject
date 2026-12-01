@@ -600,20 +600,33 @@ class MarketAggregator:
         direction: str | None = None,
         threshold: float = 40.0,
         force: bool = False,
+        provider: str = "auto",
+        model: str | None = None,
+        api_key: str | None = None,
+        ollama_base_url: str | None = None,
     ) -> AiStrategistThesis:
         b = base.upper().replace("USDT", "").replace("-SWAP", "").strip("/")
         detail = await self.get_asset_detail(b, interval="15m")
         bt_dir = direction or (
             "SHORT_SQUEEZE" if detail.short_squeeze_score >= detail.long_squeeze_score else "LONG_SQUEEZE"
         )
+        has_custom_override = bool((api_key or "").strip() or provider != "auto" or (model or "").strip())
         key = (b, bt_dir, threshold)
         now = time.time()
-        if not force and key in self._ai_cache:
+        if not force and not has_custom_override and key in self._ai_cache:
             ts, cached = self._ai_cache[key]
             if now - ts < 60.0:
                 return cached
 
         backtest = await self.run_backtest(b, direction=bt_dir, score_threshold=threshold, lookback_days=20)
-        thesis = await generate_ai_thesis(detail, backtest)
-        self._ai_cache[key] = (now, thesis)
+        thesis = await generate_ai_thesis(
+            detail,
+            backtest,
+            provider=provider,
+            model_override=model,
+            api_key_override=api_key,
+            ollama_base_url_override=ollama_base_url,
+        )
+        if not has_custom_override:
+            self._ai_cache[key] = (now, thesis)
         return thesis

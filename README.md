@@ -102,7 +102,7 @@ Both **Short Squeeze Score** (upside forced-buyback risk) and **Long Flush Score
 | **Python** | `3.11+` | `brew install python@3.11` | `winget install Python.Python.3.11` | `sudo apt install -y python3 python3-venv python3-pip` |
 | **Node.js & npm** | `Node 20+` | `brew install node` | `winget install OpenJS.NodeJS.LTS` | `curl -fsSL https://deb.nodesource.com/setup_20.x \| sudo -E bash - && sudo apt install -y nodejs` |
 
-> **Exchange & AI Keys:** No exchange API keys are needed (uses live public Binance, Bybit, OKX & Hyperliquid feeds). For AI, **no key is required** (built-in Deterministic Quant Reasoning Engine works offline), or drop any free-tier key into `backend/.env` for **OpenRouter (`openrouter/free`)**, **Groq (`llama-3.3-70b-versatile`)**, **Google Gemini (`gemini-2.5-flash`)**, **DeepSeek (`deepseek-chat` / `deepseek-reasoner`)**, or local **Ollama (`deepseek-r1:8b`)**.
+> **Exchange & AI Keys:** No exchange API keys are needed (uses live public Binance, Bybit, OKX & Hyperliquid feeds). For AI, **no key is required** (the built-in Quant Reasoning Engine works immediately out of the box), or click **"AI Key"** right inside the **AI Microstructure Strategist** panel in the web UI to paste any free-tier key (**OpenRouter `openrouter/free`**, **DeepSeek**, **Groq**, **Google Gemini**, or local **Ollama**) without editing `.env`.
 
 ---
 

@@ -280,13 +280,55 @@ async def _call_openai_compatible(
     return None
 
 
+async def _call_gemini(
+    *,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    context: dict,
+    detail: AssetDetailResponse,
+    fallback: AiStrategistThesis,
+) -> AiStrategistThesis | None:
+    try:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={api_key}"
+        )
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": f"{system_prompt}\n\nDATA:\n{json.dumps(context)}"}],
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
+        }
+        async with httpx.AsyncClient(timeout=18.0) as client:
+            r = await client.post(url, json=payload)
+            if r.status_code == 200:
+                txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = json.loads(_strip_json_fences(txt))
+                return _validated_llm_thesis(parsed, "gemini", detail, fallback)
+            logger.warning("Gemini strategist returned HTTP %s: %s", r.status_code, r.text[:200])
+    except Exception as exc:
+        logger.warning("Gemini strategist failed, trying next provider: %s", exc)
+    return None
+
+
 async def generate_ai_thesis(
     detail: AssetDetailResponse,
     backtest: EventBacktestResult | None,
+    provider: str = "auto",
+    model_override: str | None = None,
+    api_key_override: str | None = None,
+    ollama_base_url_override: str | None = None,
 ) -> AiStrategistThesis:
-    """Try configured LLM providers (DeepSeek/OpenRouter/Groq/Gemini/OpenAI/Ollama), else quant engine."""
+    """Try UI-specified or env-configured LLM providers (DeepSeek/OpenRouter/Groq/Gemini/OpenAI/Ollama), else quant engine."""
     context = _build_quant_prompt_context(detail, backtest)
     fallback = _deterministic_quant_thesis(detail, backtest)
+
+    if provider == "quant_reasoning_engine":
+        return fallback
 
     system_prompt = (
         "You are an institutional crypto derivatives microstructure strategist. "
@@ -297,6 +339,76 @@ async def generate_ai_thesis(
         "regime_diagnosis (str), trigger_zone (str), magnet_targets (list[str]), invalidation_level (str), "
         "trap_warnings (list[str]), execution_playbook (list[str])."
     )
+
+    clean_key = (api_key_override or "").strip() or None
+    clean_model = (model_override or "").strip() or None
+
+    # Handle explicit UI-selected provider first
+    if provider != "auto":
+        if provider == "gemini":
+            key = clean_key or settings.gemini_api_key
+            if key:
+                res = await _call_gemini(
+                    api_key=key,
+                    model=clean_model or settings.gemini_model,
+                    system_prompt=system_prompt,
+                    context=context,
+                    detail=detail,
+                    fallback=fallback,
+                )
+                if res is not None:
+                    return res
+            return fallback
+
+        provider_endpoints: dict[str, tuple[str, str | None, str, dict[str, str] | None]] = {
+            "deepseek": (
+                "https://api.deepseek.com/v1/chat/completions",
+                clean_key or settings.deepseek_api_key,
+                clean_model or settings.deepseek_model,
+                None,
+            ),
+            "openrouter": (
+                "https://openrouter.ai/api/v1/chat/completions",
+                clean_key or settings.openrouter_api_key,
+                clean_model or settings.openrouter_model,
+                {"HTTP-Referer": "https://github.com/anonfr/bbproject", "X-Title": "SqueezeRadar AI"},
+            ),
+            "groq": (
+                "https://api.groq.com/openai/v1/chat/completions",
+                clean_key or settings.groq_api_key,
+                clean_model or settings.groq_model,
+                None,
+            ),
+            "openai": (
+                "https://api.openai.com/v1/chat/completions",
+                clean_key or settings.openai_api_key,
+                clean_model or settings.openai_model,
+                None,
+            ),
+            "ollama": (
+                f"{(ollama_base_url_override or settings.ollama_base_url).rstrip('/')}/chat/completions",
+                None,
+                clean_model or settings.ollama_model or "deepseek-r1:8b",
+                None,
+            ),
+        }
+        if provider in provider_endpoints:
+            url, key, model, extra_hdrs = provider_endpoints[provider]
+            if provider == "ollama" or key:
+                res = await _call_openai_compatible(
+                    mode=provider,
+                    url=url,
+                    api_key=key,
+                    model=model,
+                    system_prompt=system_prompt,
+                    context=context,
+                    detail=detail,
+                    fallback=fallback,
+                    extra_headers=extra_hdrs,
+                )
+                if res is not None:
+                    return res
+        return fallback
 
     openai_providers: list[tuple[str, str, str | None, str, dict[str, str] | None]] = []
     if settings.deepseek_api_key:
@@ -341,28 +453,15 @@ async def generate_ai_thesis(
             return res
 
     if settings.gemini_api_key:
-        try:
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{settings.gemini_model}:generateContent?key={settings.gemini_api_key}"
-            )
-            payload = {
-                "contents": [
-                    {
-                        "role": "user",
-                        "parts": [{"text": f"{system_prompt}\n\nDATA:\n{json.dumps(context)}"}],
-                    }
-                ],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2},
-            }
-            async with httpx.AsyncClient(timeout=18.0) as client:
-                r = await client.post(url, json=payload)
-                if r.status_code == 200:
-                    txt = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = json.loads(_strip_json_fences(txt))
-                    return _validated_llm_thesis(parsed, "gemini", detail, fallback)
-                logger.warning("Gemini strategist returned HTTP %s: %s", r.status_code, r.text[:200])
-        except Exception as exc:
-            logger.warning("Gemini strategist failed, using quant fallback: %s", exc)
+        res = await _call_gemini(
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            system_prompt=system_prompt,
+            context=context,
+            detail=detail,
+            fallback=fallback,
+        )
+        if res is not None:
+            return res
 
     return fallback

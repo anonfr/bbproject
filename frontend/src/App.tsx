@@ -9,7 +9,14 @@ import { ScoreBreakdownCard } from "./components/ScoreBreakdownCard";
 import { SqueezeScanner } from "./components/SqueezeScanner";
 import { TopNav, type ThemeMode, type WorkspaceTab } from "./components/TopNav";
 import { useLiveStream } from "./hooks/useLiveStream";
-import type { AiStrategistThesis, AssetDetailResponse, EventBacktestResult } from "./types/market";
+import type {
+  AiStrategistThesis,
+  AssetDetailResponse,
+  EventBacktestResult,
+  UserAiConfig,
+} from "./types/market";
+
+const DEFAULT_AI_CONFIG: UserAiConfig = { provider: "auto", apiKey: "", model: "" };
 
 export default function App() {
   const { scanner, liquidations, wsConnected, refreshScanner } = useLiveStream();
@@ -35,6 +42,15 @@ export default function App() {
 
   const [thesis, setThesis] = useState<AiStrategistThesis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiConfig, setAiConfig] = useState<UserAiConfig>(() => {
+    try {
+      const raw = localStorage.getItem("sr_ai_config");
+      if (raw) return { ...DEFAULT_AI_CONFIG, ...JSON.parse(raw) };
+    } catch {
+      // ignore invalid storage
+    }
+    return DEFAULT_AI_CONFIG;
+  });
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -125,20 +141,31 @@ export default function App() {
     return () => controller.abort();
   }, [selectedBase, btDir, btThreshold]);
 
-  // Fetch AI thesis locked to exact direction & threshold, with AbortController
+  // Fetch AI thesis locked to exact direction, threshold, and optional UI key override
   const fetchAiThesis = useCallback(
     async (
       base: string,
       dir: "SHORT_SQUEEZE" | "LONG_SQUEEZE",
       thr: number,
       signal?: AbortSignal,
-      force = false
+      force = false,
+      cfgOverride?: UserAiConfig
     ) => {
+      const activeCfg = cfgOverride ?? aiConfig;
       setAiLoading(true);
       try {
         const res = await fetch(
           `/api/analyze/${base}?direction=${dir}&threshold=${thr}&force=${force}`,
-          { method: "POST", signal }
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              provider: activeCfg.provider,
+              model: activeCfg.model || null,
+              api_key: activeCfg.apiKey || null,
+            }),
+            signal,
+          }
         );
         if (!res.ok) {
           if (!signal?.aborted) setThesis(null);
@@ -152,7 +179,7 @@ export default function App() {
         if (!signal?.aborted) setAiLoading(false);
       }
     },
-    []
+    [aiConfig]
   );
 
   useEffect(() => {
@@ -160,6 +187,16 @@ export default function App() {
     fetchAiThesis(selectedBase, btDir, btThreshold, controller.signal);
     return () => controller.abort();
   }, [selectedBase, btDir, btThreshold, fetchAiThesis]);
+
+  const handleSaveAiConfig = (nextCfg: UserAiConfig) => {
+    setAiConfig(nextCfg);
+    try {
+      localStorage.setItem("sr_ai_config", JSON.stringify(nextCfg));
+    } catch {
+      // ignore storage quota errors
+    }
+    fetchAiThesis(selectedBase, btDir, btThreshold, undefined, true, nextCfg);
+  };
 
   const handleSelectBase = (base: string) => {
     setSilentRefresh(false);
@@ -274,6 +311,8 @@ export default function App() {
                       <AiStrategistPanel
                         thesis={thesis}
                         loading={aiLoading}
+                        aiConfig={aiConfig}
+                        onSaveAiConfig={handleSaveAiConfig}
                         onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold, undefined, true)}
                       />
                     </div>
@@ -297,6 +336,8 @@ export default function App() {
                     <AiStrategistPanel
                       thesis={thesis}
                       loading={aiLoading}
+                      aiConfig={aiConfig}
+                      onSaveAiConfig={handleSaveAiConfig}
                       onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold, undefined, true)}
                     />
                   </div>

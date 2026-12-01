@@ -179,6 +179,22 @@ class EventBacktestResult(BaseModel):
     samples: list[BacktestTradeSample]
 
 
+class AnalyzeRequest(BaseModel):
+    provider: Literal[
+        "auto",
+        "deepseek",
+        "openrouter",
+        "groq",
+        "gemini",
+        "openai",
+        "ollama",
+        "quant_reasoning_engine",
+    ] = "auto"
+    model: str | None = None
+    api_key: str | None = None
+    ollama_base_url: str | None = None
+
+
 class AiStrategistThesis(BaseModel):
     symbol: str
     generated_at: int

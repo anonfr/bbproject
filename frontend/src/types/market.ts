@@ -170,6 +170,22 @@ export interface EventBacktestResult {
   samples: BacktestTradeSample[];
 }
 
+export type AiProviderChoice =
+  | "auto"
+  | "openrouter"
+  | "deepseek"
+  | "groq"
+  | "gemini"
+  | "openai"
+  | "ollama"
+  | "quant_reasoning_engine";
+
+export interface UserAiConfig {
+  provider: AiProviderChoice;
+  apiKey: string;
+  model: string;
+}
+
 export interface AiStrategistThesis {
   symbol: string;
   generated_at: number;
