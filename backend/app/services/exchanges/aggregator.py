@@ -128,7 +128,7 @@ class MarketAggregator:
         self._asset_cache: dict[str, tuple[float, AssetDetailResponse]] = {}
         self._backtest_cache: dict[tuple[str, str, float, int], tuple[float, EventBacktestResult]] = {}
         self._ai_cache: dict[tuple[str, str, float, str], tuple[float, AiStrategistThesis]] = {}
-        self._funding_cache: dict[str, tuple[float, list[dict]]] = {}
+        self._funding_cache: dict[str, tuple[float, int, list[dict]]] = {}
         self._ls_cache: dict[str, tuple[float, dict]] = {}
 
     async def start(self) -> None:
@@ -214,17 +214,43 @@ class MarketAggregator:
     async def _get_cached_funding_history(self, base: str, limit: int = 80) -> list[dict]:
         now = time.time()
         if base in self._funding_cache:
-            ts, cached = self._funding_cache[base]
-            if (now - ts) < 600.0 and len(cached) >= limit:
+            ts, cached_req_limit, cached = self._funding_cache[base]
+            if (now - ts) < 600.0 and cached_req_limit >= limit:
                 return cached
+        data: list[dict] = []
         try:
-            data = await self.binance.fetch_funding_history(base, limit=limit)
-            if data:
-                self._funding_cache[base] = (now, data)
-                return data
+            data = await self.binance.fetch_funding_history(base, limit=min(1000, limit))
         except Exception:
-            pass
-        return self._funding_cache.get(base, (0.0, []))[1]
+            data = []
+        if not data:
+            try:
+                data = await self.bybit.fetch_funding_history(base, limit=min(limit, 200))
+            except Exception:
+                data = []
+        if data:
+            self._funding_cache[base] = (now, limit, data)
+            return data
+        return self._funding_cache.get(base, (0.0, 0, []))[2]
+
+    async def _fetch_oi_history_with_fallback(
+        self,
+        base: str,
+        period: str = "15m",
+        limit: int = 96,
+        ref_price: float | None = None,
+    ) -> list[dict]:
+        try:
+            hist = await self.binance.fetch_oi_history(base, period=period, limit=limit)
+            if hist:
+                return hist
+        except Exception as exc:
+            logger.debug("Binance OI history fallback to Bybit for %s (%s): %s", base, period, exc)
+        try:
+            return await self.bybit.fetch_oi_history(
+                base, period=period, limit=limit, ref_price=ref_price
+            )
+        except Exception:
+            return []
 
     async def _get_cached_ls_ratios(self, base: str, limit: int = 48) -> dict:
         now = time.time()
@@ -328,10 +354,11 @@ class MarketAggregator:
 
             async def _deep_score(base: str) -> ScannerRow:
                 venues = tier1_venues[base]
+                ref_px = next((v.mark_price for v in venues if v.mark_price > 0), None)
                 async with sem:
                     c_res, oi_res, f_res, ls_res, ob_res = await asyncio.gather(
                         self._fetch_klines_with_fallback(base, interval="15m", limit=240),
-                        self.binance.fetch_oi_history(base, period="15m", limit=96),
+                        self._fetch_oi_history_with_fallback(base, period="15m", limit=96, ref_price=ref_px),
                         self._get_cached_funding_history(base, limit=150),
                         self._get_cached_ls_ratios(base, limit=12),
                         self._fetch_orderbook_with_fallback(base, limit=500),
@@ -433,16 +460,19 @@ class MarketAggregator:
 
         need_bn_oi = any(v.venue == "binance" and v.open_interest_usd <= 0 for v in venues)
         need_okx_fund = any(v.venue == "okx" and v.funding_rate_8h_pct is None for v in venues)
+        ref_px = next((v.mark_price for v in venues if v.mark_price > 0), None)
 
         chart_req = self._fetch_klines_with_fallback(b, interval=interval, limit=1000)
-        chart_oi_req = self.binance.fetch_oi_history(b, period=interval, limit=200)
+        chart_oi_req = self._fetch_oi_history_with_fallback(
+            b, period=interval, limit=200, ref_price=ref_px
+        )
         feat_candles_req = (
             self._fetch_klines_with_fallback(b, interval="15m", limit=240)
             if interval != "15m"
             else asyncio.sleep(0, result=None)
         )
         feat_oi_req = (
-            self.binance.fetch_oi_history(b, period="15m", limit=96)
+            self._fetch_oi_history_with_fallback(b, period="15m", limit=96, ref_price=ref_px)
             if interval != "15m"
             else asyncio.sleep(0, result=None)
         )
@@ -534,6 +564,7 @@ class MarketAggregator:
         detail = AssetDetailResponse(
             base=b,
             symbol=get_spec(b).binance,
+            interval=interval,  # type: ignore[arg-type]
             updated_at=int(now),
             short_squeeze_score=short_score,
             long_squeeze_score=long_score,
@@ -574,11 +605,16 @@ class MarketAggregator:
             if now - ts < 120.0:
                 return cached
 
+        await self.binance._ensure_funding_intervals()
+        interval_hrs = self.binance._funding_intervals.get(get_spec(b).binance, 8.0)
+        fund_limit = min(1000, int(eff_days * (24.0 / max(interval_hrs, 1.0)) + 30))
+        ref_px = next((v.mark_price for v in self.venue_map.get(b, []) if v.mark_price > 0), None)
+
         limit_bars = min(500, eff_days * 24)
         c_res, oi_res, f_res = await asyncio.gather(
             self._fetch_klines_with_fallback(b, interval="1h", limit=limit_bars),
-            self.binance.fetch_oi_history(b, period="1h", limit=limit_bars),
-            self._get_cached_funding_history(b, limit=min(200, eff_days * 3 + 30)),
+            self._fetch_oi_history_with_fallback(b, period="1h", limit=limit_bars, ref_price=ref_px),
+            self._get_cached_funding_history(b, limit=fund_limit),
             return_exceptions=True,
         )
         candles_1h = c_res if isinstance(c_res, list) else []

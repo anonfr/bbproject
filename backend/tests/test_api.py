@@ -122,6 +122,7 @@ class _FakeAggregator:
         return AssetDetailResponse(
             base=base.upper(),
             symbol=f"{base.upper()}USDT",
+            interval=interval,  # type: ignore[arg-type]
             updated_at=1796077000,
             short_squeeze_score=s_score,
             long_squeeze_score=l_score,
@@ -200,6 +201,8 @@ def test_standardized_15m_score_invariant_across_timeframes():
     client = _client()
     d_15m = client.get("/api/asset/BTC?interval=15m").json()
     d_1d = client.get("/api/asset/BTC?interval=1d").json()
+    assert d_15m["interval"] == "15m"
+    assert d_1d["interval"] == "1d"
     assert d_15m["short_squeeze_score"] == d_1d["short_squeeze_score"]
     assert d_15m["long_squeeze_score"] == d_1d["long_squeeze_score"]
 
@@ -566,3 +569,141 @@ def test_ws_ticker_route_streams_messages(monkeypatch):
         assert msg["base"] == "BTC"
         assert msg["interval"] == "15m"
         assert msg["price"] == 60123.5
+
+
+def test_funding_cache_no_thrash_and_1h_backtest_limit(monkeypatch):
+    import asyncio
+    from app.services.exchanges.aggregator import MarketAggregator
+
+    agg = MarketAggregator()
+    agg.binance._funding_intervals = {"NEWCOINUSDT": 1.0}
+    agg.binance._funding_info_ts = 9e12  # Avoid live HTTP call
+
+    requested_limits: list[int] = []
+
+    async def _short_funding_hist(base: str, limit: int = 60):
+        requested_limits.append(limit)
+        # Fewer records than requested (new listing)
+        return [{"time": 1796000000 + i * 3600, "funding_pct": 0.01} for i in range(10)]
+
+    monkeypatch.setattr(agg.binance, "fetch_funding_history", _short_funding_hist)
+    monkeypatch.setattr(agg.binance, "fetch_active_usdt_perps", lambda: asyncio.sleep(0, result=["NEWCOIN"]))
+    monkeypatch.setattr(
+        agg,
+        "_fetch_klines_with_fallback",
+        lambda base, interval="1h", limit=480: asyncio.sleep(
+            0,
+            result=[
+                CandleBar(
+                    time=1796000000 + i * 3600,
+                    open=10.0,
+                    high=10.2,
+                    low=9.8,
+                    close=10.1,
+                    volume=1_000_000.0,
+                )
+                for i in range(120)
+            ],
+        ),
+    )
+    monkeypatch.setattr(
+        agg,
+        "_fetch_oi_history_with_fallback",
+        lambda base, period="1h", limit=480, ref_price=None: asyncio.sleep(0, result=[]),
+    )
+
+    # Cached limit check prevents repeated refetches even when len(data) < requested limit
+    res1 = asyncio.run(agg._get_cached_funding_history("NEWCOIN", limit=510))
+    res2 = asyncio.run(agg._get_cached_funding_history("NEWCOIN", limit=510))
+    assert len(res1) == 10 and len(res2) == 10
+    assert requested_limits == [510]
+
+    # Bust cache to verify run_backtest computes 20d * 24 + 30 = 510 for 1h-funding coin
+    agg._funding_cache.clear()
+    asyncio.run(agg.run_backtest("NEWCOIN", lookback_days=20))
+    assert requested_limits == [510, 510]
+
+
+def test_bybit_oi_and_funding_fallback_scaling(monkeypatch):
+    import asyncio
+    import httpx
+    from app.services.exchanges.aggregator import MarketAggregator
+
+    agg = MarketAggregator()
+    agg.bybit._funding_intervals = {"1000PEPEUSDT": 4.0}
+    agg.bybit._info_ts = 9e12
+
+    seen_urls: list[tuple[str, dict]] = []
+
+    async def _mock_get(url: str, params=None):
+        seen_urls.append((url, dict(params or {})))
+        req = httpx.Request("GET", url, params=params)
+        if url.endswith("/v5/market/open-interest"):
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "retCode": 0,
+                    "result": {
+                        "list": [
+                            {"timestamp": "1796000900000", "openInterest": "2000"},
+                            {"timestamp": "1796000000000", "openInterest": "1000"},
+                        ]
+                    },
+                },
+            )
+        if url.endswith("/v5/market/tickers"):
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "retCode": 0,
+                    "result": {"list": [{"symbol": "1000PEPEUSDT", "markPrice": "0.012"}]},
+                },
+            )
+        if url.endswith("/v5/market/funding/history"):
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "retCode": 0,
+                    "result": {
+                        "list": [
+                            {"fundingRateTimestamp": "1796014400000", "fundingRate": "0.0002"},
+                            {"fundingRateTimestamp": "1796000000000", "fundingRate": "0.0001"},
+                        ]
+                    },
+                },
+            )
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(agg.bybit.client, "get", _mock_get)
+
+    # With ref_price (normalized per-1 token price): scales once by bybit_scale (1000.0) without /tickers call
+    oi_with_ref = asyncio.run(
+        agg.bybit.fetch_oi_history("PEPE", period="15m", limit=96, ref_price=0.000012)
+    )
+    assert [x["time"] for x in oi_with_ref] == [1796000000, 1796000900]
+    assert abs(oi_with_ref[0]["oi_usd"] - 12.0) < 1e-9  # 1000 * (0.000012 * 1000)
+    assert not any("/v5/market/tickers" in u for u, _ in seen_urls)
+
+    # Without ref_price: reads raw markPrice from /v5/market/tickers without double-multiplying by 1000
+    oi_no_ref = asyncio.run(agg.bybit.fetch_oi_history("PEPE", period="15m", limit=96))
+    assert any("/v5/market/tickers" in u for u, _ in seen_urls)
+    assert abs(oi_no_ref[1]["oi_usd"] - 24.0) < 1e-9  # 2000 * 0.012
+
+    # Funding history reverses order and normalizes 4h interval (x2) to 8h %
+    bb_fund = asyncio.run(agg.bybit.fetch_funding_history("PEPE", limit=50))
+    assert [x["time"] for x in bb_fund] == [1796000000, 1796014400]
+    assert round(bb_fund[0]["funding_pct"], 6) == 0.02
+    assert round(bb_fund[1]["funding_pct"], 6) == 0.04
+
+    # Aggregator falls back to Bybit when Binance returns empty
+    monkeypatch.setattr(agg.binance, "fetch_oi_history", lambda *a, **kw: asyncio.sleep(0, result=[]))
+    monkeypatch.setattr(agg.binance, "fetch_funding_history", lambda *a, **kw: asyncio.sleep(0, result=[]))
+    fallback_oi = asyncio.run(
+        agg._fetch_oi_history_with_fallback("PEPE", period="15m", limit=96, ref_price=0.000012)
+    )
+    fallback_fund = asyncio.run(agg._get_cached_funding_history("PEPE", limit=50))
+    assert len(fallback_oi) == 2 and abs(fallback_oi[0]["oi_usd"] - 12.0) < 1e-9
+    assert len(fallback_fund) == 2 and round(fallback_fund[1]["funding_pct"], 6) == 0.04

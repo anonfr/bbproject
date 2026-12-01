@@ -124,6 +124,7 @@ export interface LiveLiquidationEvent {
 export interface AssetDetailResponse {
   base: string;
   symbol: string;
+  interval?: "15m" | "1h" | "4h" | "1d";
   updated_at: number;
   short_squeeze_score: number;
   long_squeeze_score: number;

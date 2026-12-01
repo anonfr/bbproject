@@ -20,6 +20,7 @@ export type ChartInterval = "15m" | "1h" | "4h" | "1d";
 interface PriceClusterChartProps {
   symbol: string;
   interval: ChartInterval;
+  candlesInterval?: ChartInterval;
   onIntervalChange: (iv: ChartInterval) => void;
   candles: CandleBar[];
   liveCandle?: CandleBar | null;
@@ -37,13 +38,6 @@ const MIN_GAP_PCT_BY_TF: Record<ChartInterval, number> = {
   "1h": 2.8,
   "4h": 5.0,
   "1d": 9.0,
-};
-
-const EXPECTED_STEP_SEC: Record<ChartInterval, number> = {
-  "15m": 900,
-  "1h": 3600,
-  "4h": 14400,
-  "1d": 86400,
 };
 
 function pickSpacedClusters(
@@ -99,6 +93,7 @@ function applyLiveBar(
 export function PriceClusterChart({
   symbol,
   interval,
+  candlesInterval,
   onIntervalChange,
   candles,
   liveCandle = null,
@@ -233,10 +228,7 @@ export function PriceClusterChart({
     if (!chart || !candleSeries || !cvdSeries || candles.length === 0) return;
 
     // Guard against stale candles from the previous timeframe during async transitions
-    if (candles.length >= 2) {
-      const step = candles[1].time - candles[0].time;
-      if (step !== EXPECTED_STEP_SEC[interval]) return;
-    }
+    if (candlesInterval && candlesInterval !== interval) return;
 
     const isLight = theme === "light";
     const upColor = isLight ? "#059669" : "#10b981";
@@ -324,7 +316,7 @@ export function PriceClusterChart({
         to: candles.length + 4,
       });
     }
-  }, [candles, clusters, interval, symbol, theme]);
+  }, [candles, candlesInterval, clusters, interval, symbol, theme]);
 
   // Apply live tick updates in-place via series.update() without resetting zoom or price lines
   useEffect(() => {

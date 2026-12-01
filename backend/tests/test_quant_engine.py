@@ -272,3 +272,66 @@ def test_strip_think_and_markdown_fences_for_deepseek_models():
 
     raw = '<think>internal chain of thought</think>\n```json\n{"headline": "Test"}\n```'
     assert _strip_json_fences(raw) == '{"headline": "Test"}'
+
+
+def test_okx_funding_interval_normalization():
+    from app.services.exchanges.okx import normalize_okx_funding_8h_pct
+
+    # 8h settlement (28800000 ms) -> 1x
+    assert round(normalize_okx_funding_8h_pct({
+        "fundingRate": "0.0001",
+        "fundingTime": "1796000000000",
+        "nextFundingTime": "1796028800000",
+    }), 6) == 0.01
+    # 4h settlement (14400000 ms) -> 2x
+    assert round(normalize_okx_funding_8h_pct({
+        "fundingRate": "0.0001",
+        "fundingTime": "1796000000000",
+        "nextFundingTime": "1796014400000",
+    }), 6) == 0.02
+    # 1h settlement (3600000 ms) -> 8x
+    assert round(normalize_okx_funding_8h_pct({
+        "fundingRate": "0.0001",
+        "fundingTime": "1796000000000",
+        "nextFundingTime": "1796003600000",
+    }), 6) == 0.08
+    # Missing nextFundingTime defaults to 8h
+    assert round(normalize_okx_funding_8h_pct({"fundingRate": "0.0001"}), 6) == 0.01
+
+
+def test_swept_liquidity_shrinks_effective_pool_usd():
+    # Identical entry bars in tight range
+    base_bars = [
+        CandleBar(
+            time=1700000000 + i * 900,
+            open=100.0,
+            high=100.2,
+            low=99.8,
+            close=100.0,
+            volume=1_000_000.0,
+            taker_buy_volume=500_000.0,
+            cvd_delta=0.0,
+        )
+        for i in range(40)
+    ]
+    # Unswept market vs wide-wick sweep bars before final bar
+    fresh_bars = [*base_bars, base_bars[-1]]
+    swept_prefix = [*base_bars[:-1], CandleBar(
+        time=1700000000 + 39 * 900,
+        open=100.0,
+        high=118.0,
+        low=82.0,
+        close=100.0,
+        volume=1_000_000.0,
+        taker_buy_volume=500_000.0,
+        cvd_delta=0.0,
+    )]
+    swept_bars = [*swept_prefix, base_bars[-1]]
+
+    fresh_clusters = estimate_liquidation_clusters(fresh_bars, current_price=100.0, total_oi_usd=100_000_000.0)
+    swept_clusters = estimate_liquidation_clusters(swept_bars, current_price=100.0, total_oi_usd=100_000_000.0)
+
+    fresh_total = sum(c.estimated_usd for c in fresh_clusters)
+    swept_total = sum(c.estimated_usd for c in swept_clusters)
+    assert fresh_total > 0 and swept_total > 0
+    assert swept_total < fresh_total * 0.5

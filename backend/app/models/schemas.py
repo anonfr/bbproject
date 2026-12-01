@@ -133,6 +133,7 @@ class LiveLiquidationEvent(BaseModel):
 class AssetDetailResponse(BaseModel):
     base: str
     symbol: str
+    interval: Literal["15m", "1h", "4h", "1d"] = "15m"
     updated_at: int
     short_squeeze_score: float
     long_squeeze_score: float

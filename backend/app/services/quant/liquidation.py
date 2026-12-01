@@ -125,6 +125,7 @@ def estimate_liquidation_clusters(
     # Gentler recency decay on higher timeframes so swing pivots keep meaningful weight
     recency_low = 0.35 if interval == "15m" else 0.55
     recency_weights = np.linspace(recency_low, 1.35, n)
+    unswept_raw_total = 0.0
 
     for i, bar in enumerate(bars[:-1]):
         entry_px = (bar.high + bar.low + 2.0 * bar.close) / 4.0
@@ -145,7 +146,9 @@ def estimate_liquidation_clusters(
             if current_price < short_liq_px <= max_px:
                 swept = post_max_high >= short_liq_px
                 decay = 0.10 if swept else 1.0
-                w = base_w * lev_w * short_tilt * decay
+                raw_w = base_w * lev_w * short_tilt
+                unswept_raw_total += raw_w
+                w = raw_w * decay
                 b_idx = int(np.searchsorted(bin_edges, short_liq_px, side="right") - 1)
                 if 0 <= b_idx < eff_bins:
                     short_bins[b_idx] += w
@@ -156,7 +159,9 @@ def estimate_liquidation_clusters(
             if min_px <= long_liq_px < current_price:
                 swept = post_min_low <= long_liq_px
                 decay = 0.10 if swept else 1.0
-                w = base_w * lev_w * long_tilt * decay
+                raw_w = base_w * lev_w * long_tilt
+                unswept_raw_total += raw_w
+                w = raw_w * decay
                 b_idx = int(np.searchsorted(bin_edges, long_liq_px, side="right") - 1)
                 if 0 <= b_idx < eff_bins:
                     long_bins[b_idx] += w
@@ -167,7 +172,8 @@ def estimate_liquidation_clusters(
     if raw_total <= 0:
         return []
 
-    effective_liq_pool_usd = total_oi_usd * (0.36 if interval == "15m" else 0.48)
+    fresh_ratio = float(np.clip(raw_total / max(unswept_raw_total, 1e-9), 0.25, 1.0))
+    effective_liq_pool_usd = total_oi_usd * (0.36 if interval == "15m" else 0.48) * fresh_ratio
     max_bin = max(float(short_bins.max()), float(long_bins.max()), 1e-9)
 
     clusters: list[LiquidationCluster] = []

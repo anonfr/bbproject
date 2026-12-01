@@ -23,6 +23,22 @@ OKX_WS = "wss://ws.okx.com:8443/ws/v5/public"
 _liq_seq = itertools.count(1)
 
 
+def normalize_okx_funding_8h_pct(item: dict) -> float:
+    """Normalize an OKX funding-rate payload item to an 8-hour percentage."""
+    raw_rate = float(item.get("fundingRate") or 0.0)
+    ft = item.get("fundingTime")
+    next_ft = item.get("nextFundingTime")
+    interval_hrs = 8.0
+    if ft is not None and next_ft is not None:
+        try:
+            diff_hrs = (int(next_ft) - int(ft)) / 3_600_000.0
+            if 0 < diff_hrs <= 24.0:
+                interval_hrs = diff_hrs
+        except (TypeError, ValueError):
+            pass
+    return raw_rate * (8.0 / interval_hrs) * 100.0
+
+
 class OkxSwapClient:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
@@ -84,21 +100,7 @@ class OkxSwapClient:
             spec = get_spec(base)
             if spec.okx not in tickers:
                 return base, None
-            async with self._sem:
-                try:
-                    r = await self.client.get(
-                        f"{OKX_API}/api/v5/public/funding-rate",
-                        params={"instId": spec.okx},
-                    )
-                    if r.status_code == 200:
-                        data = r.json().get("data", [])
-                        if data:
-                            return base, float(data[0].get("fundingRate") or 0) * 100.0
-                except Exception:
-                    pass
-                finally:
-                    await asyncio.sleep(0.25)
-            return base, None
+            return base, await self._fetch_single_funding(base)
 
         funding_results = await asyncio.gather(*[_get_funding(b) for b in target_funding])
         funding_map = dict(funding_results)
@@ -135,25 +137,28 @@ class OkxSwapClient:
             )
         return out
 
+    async def _fetch_single_funding(self, base: str) -> float | None:
+        spec = get_spec(base)
+        async with self._sem:
+            try:
+                r = await self.client.get(
+                    f"{OKX_API}/api/v5/public/funding-rate",
+                    params={"instId": spec.okx},
+                )
+                if r.status_code == 200:
+                    data = r.json().get("data", [])
+                    if data:
+                        return normalize_okx_funding_8h_pct(data[0])
+            except Exception:
+                pass
+            finally:
+                await asyncio.sleep(0.25)
+        return None
+
     async def fetch_funding_map(self, bases: list[str]) -> dict[str, float]:
         """Fetch throttled OKX funding rates for a bounded list of Tier-2 symbols."""
         async def _get_funding(base: str) -> tuple[str, float | None]:
-            spec = get_spec(base)
-            async with self._sem:
-                try:
-                    r = await self.client.get(
-                        f"{OKX_API}/api/v5/public/funding-rate",
-                        params={"instId": spec.okx},
-                    )
-                    if r.status_code == 200:
-                        data = r.json().get("data", [])
-                        if data:
-                            return base, float(data[0].get("fundingRate") or 0) * 100.0
-                except Exception:
-                    pass
-                finally:
-                    await asyncio.sleep(0.25)
-            return base, None
+            return base, await self._fetch_single_funding(base)
 
         results = await asyncio.gather(*[_get_funding(b) for b in bases])
         return {b: round(f, 5) for b, f in results if f is not None}

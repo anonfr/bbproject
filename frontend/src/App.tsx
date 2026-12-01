@@ -191,10 +191,26 @@ export default function App() {
     []
   );
 
+  const prevAiKeyRef = useRef<{ base: string; dir: "SHORT_SQUEEZE" | "LONG_SQUEEZE" } | null>(null);
+
   useEffect(() => {
     const controller = new AbortController();
-    fetchAiThesis(selectedBase, btDir, btThreshold, controller.signal);
-    return () => controller.abort();
+    const prev = prevAiKeyRef.current;
+    const keyChanged = !prev || prev.base !== selectedBase || prev.dir !== btDir;
+    prevAiKeyRef.current = { base: selectedBase, dir: btDir };
+
+    if (keyChanged) {
+      fetchAiThesis(selectedBase, btDir, btThreshold, controller.signal);
+      return () => controller.abort();
+    }
+
+    const timer = window.setTimeout(() => {
+      fetchAiThesis(selectedBase, btDir, btThreshold, controller.signal);
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [selectedBase, btDir, btThreshold, fetchAiThesis]);
 
   const handleSaveAiConfig = (nextCfg: UserAiConfig) => {
@@ -304,6 +320,7 @@ export default function App() {
                       <PriceClusterChart
                         symbol={detail.symbol}
                         interval={interval}
+                        candlesInterval={detail.interval}
                         onIntervalChange={(iv) => {
                           setSilentRefresh(false);
                           setInterval(iv);

@@ -29,6 +29,13 @@ BYBIT_INTERVAL_MAP = {
     "1d": "D",
 }
 
+BYBIT_OI_INTERVAL_MAP = {
+    "15m": "15min",
+    "1h": "1h",
+    "4h": "4h",
+    "1d": "1d",
+}
+
 
 def parse_bybit_liq_side(raw_side: str | None) -> str:
     # Bybit v5 allLiquidation S is the liquidated position side ("Buy" = Long liquidated)
@@ -233,6 +240,74 @@ class BybitLinearClient:
         bids = [[float(p) / spec.bybit_scale, float(q) * spec.bybit_scale] for p, q in res.get("b", [])]
         asks = [[float(p) / spec.bybit_scale, float(q) * spec.bybit_scale] for p, q in res.get("a", [])]
         return {"bids": bids, "asks": asks}
+
+    async def fetch_oi_history(
+        self,
+        base: str,
+        period: str = "15m",
+        limit: int = 96,
+        ref_price: float | None = None,
+    ) -> list[dict]:
+        """Fetch historical Open Interest from Bybit v5 linear market with exact contract scaling."""
+        spec = get_spec(base)
+        bb_period = BYBIT_OI_INTERVAL_MAP.get(period, "15min")
+        r = await self.client.get(
+            f"{BYBIT_API}/v5/market/open-interest",
+            params={"category": "linear", "symbol": spec.bybit, "intervalTime": bb_period, "limit": min(limit, 200)},
+        )
+        if r.status_code != 200 or r.json().get("retCode") != 0:
+            return []
+        rows = list(reversed(r.json().get("result", {}).get("list", [])))
+        if not rows:
+            return []
+
+        if ref_price is not None and ref_price > 0:
+            raw_contract_price = ref_price * spec.bybit_scale
+        else:
+            t_res = await self.client.get(
+                f"{BYBIT_API}/v5/market/tickers",
+                params={"category": "linear", "symbol": spec.bybit},
+            )
+            if t_res.status_code != 200 or t_res.json().get("retCode") != 0:
+                return []
+            t_list = t_res.json().get("result", {}).get("list", [])
+            if not t_list:
+                return []
+            raw_contract_price = float(t_list[0].get("markPrice") or t_list[0].get("lastPrice") or 0.0)
+
+        if raw_contract_price <= 0:
+            return []
+
+        out: list[dict] = []
+        for item in rows:
+            oi_val = float(item.get("openInterest") or 0.0)
+            out.append(
+                {
+                    "time": int(int(item["timestamp"]) // 1000),
+                    "oi_contracts": oi_val,
+                    "oi_usd": oi_val * raw_contract_price,
+                }
+            )
+        return out
+
+    async def fetch_funding_history(self, base: str, limit: int = 60) -> list[dict]:
+        """Fetch historical funding rates from Bybit v5 linear market normalized to 8h %."""
+        spec = get_spec(base)
+        await self._ensure_funding_intervals()
+        r = await self.client.get(
+            f"{BYBIT_API}/v5/market/funding/history",
+            params={"category": "linear", "symbol": spec.bybit, "limit": min(limit, 200)},
+        )
+        if r.status_code != 200 or r.json().get("retCode") != 0:
+            return []
+        rows = list(reversed(r.json().get("result", {}).get("list", [])))
+        return [
+            {
+                "time": int(int(item["fundingRateTimestamp"]) // 1000),
+                "funding_pct": self._norm_8h(float(item.get("fundingRate") or 0.0), spec.bybit),
+            }
+            for item in rows
+        ]
 
 
 async def stream_bybit_liquidations(
