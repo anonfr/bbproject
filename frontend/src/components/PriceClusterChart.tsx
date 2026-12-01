@@ -11,6 +11,7 @@ import {
 } from "lightweight-charts";
 import type { CandleBar, LiquidationCluster } from "../types/market";
 import { formatUsd } from "../utils/format";
+import type { ThemeMode } from "./TopNav";
 
 export type ChartInterval = "15m" | "1h" | "4h" | "1d";
 
@@ -20,6 +21,7 @@ interface PriceClusterChartProps {
   onIntervalChange: (iv: ChartInterval) => void;
   candles: CandleBar[];
   clusters: LiquidationCluster[];
+  theme: ThemeMode;
   loading?: boolean;
   expanded: boolean;
   onToggleExpand: () => void;
@@ -32,7 +34,6 @@ const MIN_GAP_PCT_BY_TF: Record<ChartInterval, number> = {
   "1d": 9.0,
 };
 
-/** Pick top N clusters by USD size while enforcing minimum % price separation so labels never stack. */
 function pickSpacedClusters(
   clusters: LiquidationCluster[],
   side: "short_liq" | "long_liq",
@@ -62,6 +63,7 @@ export function PriceClusterChart({
   onIntervalChange,
   candles,
   clusters,
+  theme,
   loading = false,
   expanded,
   onToggleExpand,
@@ -92,27 +94,35 @@ export function PriceClusterChart({
     const el = containerRef.current;
     if (!el || candles.length === 0) return;
 
+    const isLight = theme === "light";
+    const bgColor = isLight ? "#ffffff" : "#111114";
+    const textColor = isLight ? "#64748b" : "#71717a";
+    const gridColor = isLight ? "rgba(15, 23, 42, 0.05)" : "rgba(255, 255, 255, 0.04)";
+    const borderColor = isLight ? "#e2e5ea" : "#27272a";
+    const upColor = isLight ? "#059669" : "#10b981";
+    const downColor = isLight ? "#e11d48" : "#f43f5e";
+
     const chart = createChart(el, {
       layout: {
-        background: { type: ColorType.Solid, color: "#090a0f" },
-        textColor: "#71717a",
+        background: { type: ColorType.Solid, color: bgColor },
+        textColor,
         fontFamily: "'JetBrains Mono', monospace",
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: "rgba(255, 255, 255, 0.03)" },
-        horzLines: { color: "rgba(255, 255, 255, 0.035)" },
+        vertLines: { color: gridColor },
+        horzLines: { color: gridColor },
       },
       crosshair: {
-        vertLine: { color: "rgba(255,255,255,0.22)", width: 1, style: LineStyle.Dashed },
-        horzLine: { color: "rgba(255,255,255,0.22)", width: 1, style: LineStyle.Dashed },
+        vertLine: { color: isLight ? "#94a3b8" : "#52525b", width: 1, style: LineStyle.Dashed },
+        horzLine: { color: isLight ? "#94a3b8" : "#52525b", width: 1, style: LineStyle.Dashed },
       },
       rightPriceScale: {
-        borderColor: "rgba(255, 255, 255, 0.06)",
+        borderColor,
         scaleMargins: { top: 0.08, bottom: 0.18 },
       },
       timeScale: {
-        borderColor: "rgba(255, 255, 255, 0.06)",
+        borderColor,
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 4,
@@ -128,11 +138,11 @@ export function PriceClusterChart({
     const minMove = Math.pow(10, -precision);
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: "#00E599",
-      downColor: "#FF4D6D",
+      upColor,
+      downColor,
       borderVisible: false,
-      wickUpColor: "#00E599",
-      wickDownColor: "#FF4D6D",
+      wickUpColor: upColor,
+      wickDownColor: downColor,
       priceFormat: { type: "price", precision, minMove },
     });
 
@@ -157,7 +167,14 @@ export function PriceClusterChart({
       candles.map((c) => ({
         time: c.time as UTCTimestamp,
         value: Math.abs(c.cvd_delta),
-        color: c.cvd_delta >= 0 ? "rgba(0, 229, 153, 0.28)" : "rgba(255, 77, 109, 0.28)",
+        color:
+          c.cvd_delta >= 0
+            ? isLight
+              ? "rgba(5, 150, 105, 0.25)"
+              : "rgba(16, 185, 129, 0.3)"
+            : isLight
+              ? "rgba(225, 29, 72, 0.24)"
+              : "rgba(244, 63, 94, 0.3)",
       }))
     );
 
@@ -168,7 +185,7 @@ export function PriceClusterChart({
     topShort.forEach((c, idx) => {
       candleSeries.createPriceLine({
         price: c.price,
-        color: idx === 0 ? "#00E599" : "rgba(0, 229, 153, 0.45)",
+        color: idx === 0 ? upColor : isLight ? "rgba(5, 150, 105, 0.5)" : "rgba(16, 185, 129, 0.5)",
         lineWidth: idx === 0 ? 2 : 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -179,7 +196,7 @@ export function PriceClusterChart({
     topLong.forEach((c, idx) => {
       candleSeries.createPriceLine({
         price: c.price,
-        color: idx === 0 ? "#FF4D6D" : "rgba(255, 77, 109, 0.45)",
+        color: idx === 0 ? downColor : isLight ? "rgba(225, 29, 72, 0.5)" : "rgba(244, 63, 94, 0.5)",
         lineWidth: idx === 0 ? 2 : 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
@@ -207,26 +224,26 @@ export function PriceClusterChart({
       chartRef.current = null;
       chart.remove();
     };
-  }, [candles, clusters, symbol, interval]);
+  }, [candles, clusters, symbol, interval, theme]);
 
   return (
-    <div className="framer-card rounded-2xl overflow-hidden flex flex-col relative">
-      <div className="px-4 py-3 border-b border-white/[0.06] flex flex-wrap items-center justify-between gap-2.5">
+    <div className="panel overflow-hidden flex flex-col">
+      <div className="px-4 py-2.5 hairline-b flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs font-semibold text-white tracking-tight">{symbol}</span>
-          <span className="text-[11px] font-mono-num text-zinc-500">
+          <span className="text-xs font-semibold text-[var(--text-primary)]">{symbol}</span>
+          <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
             {candles.length} bars · {historyDays}
           </span>
 
-          <div className="flex items-center p-0.5 rounded-lg bg-white/[0.03] border border-white/[0.06]">
+          <div className="flex items-center p-0.5 rounded-md panel-subtle">
             {(["15m", "1h", "4h", "1d"] as const).map((tf) => (
               <button
                 key={tf}
                 onClick={() => onIntervalChange(tf)}
-                className={`px-2.5 py-0.5 text-[11px] font-mono-num rounded-md transition cursor-pointer ${
+                className={`px-2 py-0.5 text-[11px] font-mono-num rounded transition cursor-pointer ${
                   interval === tf
-                    ? "bg-white/[0.1] text-white font-semibold"
-                    : "text-zinc-500 hover:text-zinc-200"
+                    ? "bg-[var(--bg-panel)] text-[var(--text-primary)] font-semibold shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {tf}
@@ -236,31 +253,33 @@ export function PriceClusterChart({
         </div>
 
         <div className="flex items-center gap-2 text-[11px]">
-          <div className="hidden sm:flex items-center gap-3 mr-2 text-zinc-400">
+          <div className="hidden sm:flex items-center gap-3 mr-2 text-[var(--text-muted)]">
             <span className="flex items-center gap-1.5">
-              <span className="w-2 h-0.5 bg-[#00E599] inline-block" /> Short Liq
+              <span className="w-2.5 h-0.5 inline-block" style={{ backgroundColor: "var(--bull)" }} />
+              Short Liq
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="w-2 h-0.5 bg-[#FF4D6D] inline-block" /> Long Liq
+              <span className="w-2.5 h-0.5 inline-block" style={{ backgroundColor: "var(--bear)" }} />
+              Long Liq
             </span>
           </div>
 
-          <div className="flex items-center p-0.5 rounded-lg bg-white/[0.03] border border-white/[0.06] font-mono-num text-[10px]">
+          <div className="flex items-center p-0.5 rounded-md panel-subtle font-mono-num text-[10px]">
             <button
               onClick={() => zoomBars(100)}
-              className="px-2 py-0.5 text-zinc-400 hover:text-white rounded cursor-pointer"
+              className="px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded cursor-pointer"
             >
               100B
             </button>
             <button
               onClick={() => zoomBars(300)}
-              className="px-2 py-0.5 text-zinc-400 hover:text-white rounded cursor-pointer"
+              className="px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded cursor-pointer"
             >
               300B
             </button>
             <button
               onClick={() => zoomBars("ALL")}
-              className="px-2 py-0.5 text-zinc-400 hover:text-white rounded cursor-pointer"
+              className="px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded cursor-pointer"
             >
               All
             </button>
@@ -268,7 +287,7 @@ export function PriceClusterChart({
 
           <button
             onClick={() => zoomBars(160)}
-            className="framer-pill hover:bg-white/[0.07] p-1.5 rounded-lg text-zinc-400 hover:text-white cursor-pointer"
+            className="panel-subtle hover:bg-[var(--bg-hover)] p-1.5 rounded-md text-[var(--text-secondary)] cursor-pointer"
             title="Reset zoom"
           >
             <RotateCcw className="w-3 h-3" />
@@ -276,7 +295,7 @@ export function PriceClusterChart({
 
           <button
             onClick={onToggleExpand}
-            className="framer-pill hover:bg-white/[0.07] flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-zinc-300 cursor-pointer text-[11px]"
+            className="panel-subtle hover:bg-[var(--bg-hover)] flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[var(--text-secondary)] cursor-pointer text-[11px]"
           >
             {expanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
             <span>{expanded ? "Split" : "Expand"}</span>
@@ -290,9 +309,9 @@ export function PriceClusterChart({
           className={`w-full transition-all ${expanded ? "h-[600px]" : "h-[490px]"}`}
         />
         {loading && (
-          <div className="absolute inset-0 bg-[#050507]/60 backdrop-blur-[2px] flex items-center justify-center pointer-events-none">
-            <div className="framer-pill px-3.5 py-1.5 rounded-full text-xs text-zinc-200 font-mono-num">
-              Recalculating {interval} liquidity levels...
+          <div className="absolute inset-0 bg-[var(--bg-panel)]/70 flex items-center justify-center pointer-events-none">
+            <div className="panel px-3 py-1.5 text-xs text-[var(--text-secondary)] font-mono-num">
+              Loading {interval} levels...
             </div>
           </div>
         )}

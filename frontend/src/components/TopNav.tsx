@@ -1,8 +1,9 @@
-import { RefreshCw, Zap } from "lucide-react";
+import { Moon, RefreshCw, Sun } from "lucide-react";
 import type { LiveLiquidationEvent, ScannerRow } from "../types/market";
 import { formatUsd } from "../utils/format";
 
 export type WorkspaceTab = "terminal" | "intelligence" | "orderflow";
+export type ThemeMode = "light" | "dark";
 
 interface TopNavProps {
   scanner: ScannerRow[];
@@ -10,6 +11,8 @@ interface TopNavProps {
   wsConnected: boolean;
   activeTab: WorkspaceTab;
   onTabChange: (tab: WorkspaceTab) => void;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   onSelectBase: (base: string) => void;
   onRefresh: () => void;
   refreshing: boolean;
@@ -21,6 +24,8 @@ export function TopNav({
   wsConnected,
   activeTab,
   onTabChange,
+  theme,
+  onToggleTheme,
   onSelectBase,
   onRefresh,
   refreshing,
@@ -31,31 +36,32 @@ export function TopNav({
   const tapeTotal = liquidations.reduce((a, b) => a + b.notional_usd, 0);
 
   return (
-    <header className="sticky top-0 z-30 h-14 border-b border-white/[0.06] bg-[#050507]/85 backdrop-blur-xl px-4 lg:px-6 flex items-center justify-between gap-4">
+    <header
+      className="sticky top-0 z-30 h-12 px-4 lg:px-5 flex items-center justify-between gap-4 hairline-b"
+      style={{ backgroundColor: "var(--bg-panel)" }}
+    >
       <div className="flex items-center gap-6">
         <div className="flex items-center gap-2.5">
-          <div className="h-7 w-7 rounded-lg bg-[#00E599]/10 border border-[#00E599]/30 flex items-center justify-center">
-            <Zap className="w-3.5 h-3.5 text-[#00E599]" />
-          </div>
-          <span className="font-bold tracking-tight text-sm text-white">SqueezeRadar</span>
-          <span
-            className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-medium px-2 py-0.5 rounded-full border ${
-              wsConnected
-                ? "bg-white/[0.03] border-white/[0.08] text-zinc-300"
-                : "bg-amber-500/10 border-amber-500/25 text-amber-300"
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                wsConnected ? "bg-[#00E599] animate-pulse" : "bg-amber-400"
-              }`}
+          <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" fill="none">
+            <rect width="24" height="24" rx="5" fill={theme === "light" ? "#0f172a" : "#fafafa"} />
+            <path
+              d="M13.5 4.5L7 13h4.5l-1 6.5L17 11h-4.5l1-6.5z"
+              fill={theme === "light" ? "#10b981" : "#059669"}
             />
-            {wsConnected ? "Live 4 Venues" : "Reconnecting"}
+          </svg>
+          <span className="font-semibold tracking-tight text-sm text-[var(--text-primary)]">
+            SqueezeRadar
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] pl-2 border-l border-[var(--border-hairline)]">
+            <span
+              className="h-1.5 w-1.5 rounded-full"
+              style={{ backgroundColor: wsConnected ? "var(--bull)" : "#f59e0b" }}
+            />
+            {wsConnected ? "4 Venues Live" : "Reconnecting"}
           </span>
         </div>
 
-        {/* Framer Segmented Tab Switcher */}
-        <nav className="hidden md:flex items-center p-0.5 rounded-lg bg-white/[0.03] border border-white/[0.06] text-xs">
+        <nav className="hidden md:flex items-center gap-1 text-xs">
           {(
             [
               ["terminal", "Terminal"],
@@ -66,10 +72,10 @@ export function TopNav({
             <button
               key={id}
               onClick={() => onTabChange(id)}
-              className={`px-3 py-1 rounded-md font-medium transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
                 activeTab === id
-                  ? "bg-white/[0.09] text-white shadow-sm"
-                  : "text-zinc-400 hover:text-zinc-200"
+                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
               {label}
@@ -78,25 +84,24 @@ export function TopNav({
         </nav>
       </div>
 
-      <div className="flex items-center gap-2.5 text-xs">
-        <div className="hidden xl:flex items-center gap-4 text-[11px] text-zinc-400 pr-2 border-r border-white/[0.07] font-mono-num">
+      <div className="flex items-center gap-2 text-xs">
+        <div className="hidden xl:flex items-center gap-4 text-[11px] text-[var(--text-muted)] pr-2 border-r border-[var(--border-hairline)] font-mono-num">
           <span>
-            OI <strong className="text-zinc-200 font-semibold">{formatUsd(totalOi)}</strong>
+            OI <strong className="text-[var(--text-primary)] font-semibold">{formatUsd(totalOi)}</strong>
           </span>
           <span>
-            Tape <strong className="text-zinc-200 font-semibold">{formatUsd(tapeTotal)}</strong>
+            Liq Tape <strong className="text-[var(--text-primary)] font-semibold">{formatUsd(tapeTotal)}</strong>
           </span>
         </div>
 
         {topShort && (
           <button
             onClick={() => onSelectBase(topShort.base)}
-            className="framer-pill hover:bg-white/[0.06] px-2.5 py-1 rounded-full flex items-center gap-1.5 transition cursor-pointer text-[11px]"
-            title="Jump to top Short Squeeze setup"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md panel-subtle hover:bg-[var(--bg-hover)] transition cursor-pointer text-[11px] font-mono-num"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-[#00E599]" />
-            <span className="text-zinc-400 hidden sm:inline">Short Sq</span>
-            <span className="font-mono-num font-semibold text-white">
+            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--bull)" }} />
+            <span className="text-[var(--text-muted)] font-sans">Top Short</span>
+            <span className="font-semibold text-[var(--text-primary)]">
               {topShort.base} {topShort.short_squeeze_score.toFixed(0)}
             </span>
           </button>
@@ -105,12 +110,11 @@ export function TopNav({
         {topLong && (
           <button
             onClick={() => onSelectBase(topLong.base)}
-            className="framer-pill hover:bg-white/[0.06] px-2.5 py-1 rounded-full flex items-center gap-1.5 transition cursor-pointer text-[11px]"
-            title="Jump to top Long Flush risk"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md panel-subtle hover:bg-[var(--bg-hover)] transition cursor-pointer text-[11px] font-mono-num"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-[#FF4D6D]" />
-            <span className="text-zinc-400 hidden sm:inline">Flush</span>
-            <span className="font-mono-num font-semibold text-white">
+            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--bear)" }} />
+            <span className="text-[var(--text-muted)] font-sans">Top Flush</span>
+            <span className="font-semibold text-[var(--text-primary)]">
               {topLong.base} {topLong.long_squeeze_score.toFixed(0)}
             </span>
           </button>
@@ -119,10 +123,19 @@ export function TopNav({
         <button
           onClick={onRefresh}
           disabled={refreshing}
-          className="framer-pill hover:bg-white/[0.07] p-1.5 rounded-lg text-zinc-300 transition cursor-pointer disabled:opacity-50"
-          title="Refresh 53-pair multi-venue scanner"
+          className="p-1.5 rounded-md panel-subtle hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] transition cursor-pointer disabled:opacity-50"
+          title="Refresh scanner"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin text-[#00E599]" : ""}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+        </button>
+
+        <button
+          onClick={onToggleTheme}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md panel-subtle hover:bg-[var(--bg-hover)] text-[var(--text-primary)] transition cursor-pointer text-[11px] font-medium"
+          title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+        >
+          {theme === "light" ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+          <span className="hidden sm:inline">{theme === "light" ? "Dark" : "Light"}</span>
         </button>
       </div>
     </header>

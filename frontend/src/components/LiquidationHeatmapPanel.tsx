@@ -32,15 +32,15 @@ export function LiquidationHeatmapPanel({
     .reduce((a, b) => a + b.estimated_usd, 0);
 
   return (
-    <div className="framer-card rounded-2xl p-4 flex flex-col justify-between gap-3 h-[542px]">
-      <div className="flex items-center justify-between border-b border-white/[0.06] pb-2.5">
+    <div className="panel p-4 flex flex-col justify-between gap-3 h-[538px]">
+      <div className="flex items-center justify-between hairline-b pb-2.5">
         <div>
-          <h3 className="text-xs font-semibold text-zinc-100">Liquidation Ladder</h3>
-          <p className="text-[11px] text-zinc-500">{interval} structural pockets · decay adjusted</p>
+          <h3 className="text-xs font-semibold text-[var(--text-primary)]">Liquidation Ladder</h3>
+          <p className="text-[11px] text-[var(--text-muted)]">{interval} clusters · decay adjusted</p>
         </div>
         <div className="text-right font-mono-num text-[10px]">
-          <div className="text-[#00E599]">S {formatUsd(totalShortPool)}</div>
-          <div className="text-[#FF4D6D]">L {formatUsd(totalLongPool)}</div>
+          <div style={{ color: "var(--bull)" }}>S {formatUsd(totalShortPool)}</div>
+          <div style={{ color: "var(--bear)" }}>L {formatUsd(totalLongPool)}</div>
         </div>
       </div>
 
@@ -48,27 +48,31 @@ export function LiquidationHeatmapPanel({
         <div className="space-y-1">
           {shortClusters.map((c, idx) => (
             <div key={`s-${idx}`} className="flex items-center gap-2 text-[11px] font-mono-num">
-              <span className="w-[70px] text-zinc-400 shrink-0">{formatPrice(c.price)}</span>
-              <div className="flex-1 h-4 bg-white/[0.03] rounded-md overflow-hidden relative flex items-center">
+              <span className="w-[70px] text-[var(--text-secondary)] shrink-0">{formatPrice(c.price)}</span>
+              <div className="flex-1 h-4 bg-[var(--bg-subtle)] rounded overflow-hidden relative flex items-center">
                 <div
-                  className="h-full bg-[#00E599]/35 transition-all"
-                  style={{ width: `${Math.max(8, c.intensity * 100)}%`, opacity: 0.4 + c.swept_decay * 0.6 }}
+                  className="h-full transition-all"
+                  style={{
+                    width: `${Math.max(8, c.intensity * 100)}%`,
+                    backgroundColor: "var(--bull)",
+                    opacity: 0.16 + c.swept_decay * 0.24,
+                  }}
                 />
-                <span className="absolute right-2 text-[10px] text-zinc-200">
+                <span className="absolute right-1.5 text-[10px] text-[var(--text-primary)]">
                   {formatUsd(c.estimated_usd)} · {c.dominant_leverage.split(" ")[0]}
                 </span>
               </div>
-              <span className="w-11 text-right text-[#00E599] shrink-0">
+              <span className="w-11 text-right shrink-0" style={{ color: "var(--bull)" }}>
                 {formatPct(c.distance_pct, 1)}
               </span>
             </div>
           ))}
         </div>
 
-        <div className="my-1.5 py-1.5 px-3 rounded-lg framer-well flex items-center justify-between text-[11px] font-mono-num">
-          <span className="text-zinc-500 text-[10px]">SPOT</span>
-          <span className="font-semibold text-white">{formatPrice(currentPrice)}</span>
-          <span className="text-[10px] text-zinc-400">
+        <div className="my-1.5 py-1.5 px-2.5 rounded-md panel-subtle flex items-center justify-between text-[11px] font-mono-num">
+          <span className="text-[var(--text-muted)] text-[10px]">SPOT</span>
+          <span className="font-semibold text-[var(--text-primary)]">{formatPrice(currentPrice)}</span>
+          <span className="text-[10px] text-[var(--text-muted)]">
             Vac {orderbook.ask_vacuum_ratio.toFixed(2)}x
           </span>
         </div>
@@ -76,17 +80,21 @@ export function LiquidationHeatmapPanel({
         <div className="space-y-1">
           {longClusters.map((c, idx) => (
             <div key={`l-${idx}`} className="flex items-center gap-2 text-[11px] font-mono-num">
-              <span className="w-[70px] text-zinc-400 shrink-0">{formatPrice(c.price)}</span>
-              <div className="flex-1 h-4 bg-white/[0.03] rounded-md overflow-hidden relative flex items-center">
+              <span className="w-[70px] text-[var(--text-secondary)] shrink-0">{formatPrice(c.price)}</span>
+              <div className="flex-1 h-4 bg-[var(--bg-subtle)] rounded overflow-hidden relative flex items-center">
                 <div
-                  className="h-full bg-[#FF4D6D]/35 transition-all"
-                  style={{ width: `${Math.max(8, c.intensity * 100)}%`, opacity: 0.4 + c.swept_decay * 0.6 }}
+                  className="h-full transition-all"
+                  style={{
+                    width: `${Math.max(8, c.intensity * 100)}%`,
+                    backgroundColor: "var(--bear)",
+                    opacity: 0.16 + c.swept_decay * 0.24,
+                  }}
                 />
-                <span className="absolute right-2 text-[10px] text-zinc-200">
+                <span className="absolute right-1.5 text-[10px] text-[var(--text-primary)]">
                   {formatUsd(c.estimated_usd)} · {c.dominant_leverage.split(" ")[0]}
                 </span>
               </div>
-              <span className="w-11 text-right text-[#FF4D6D] shrink-0">
+              <span className="w-11 text-right shrink-0" style={{ color: "var(--bear)" }}>
                 {formatPct(c.distance_pct, 1)}
               </span>
             </div>
@@ -94,21 +102,21 @@ export function LiquidationHeatmapPanel({
         </div>
       </div>
 
-      <div className="pt-2.5 border-t border-white/[0.06] grid grid-cols-2 gap-2 text-[10px] font-mono-num">
-        <div className="framer-well rounded-lg p-2">
-          <div className="text-zinc-500">±1% Depth</div>
-          <div className="mt-0.5 flex justify-between">
-            <span className="text-[#00E599]">B {formatUsd(orderbook.bid_depth_1pct_usd)}</span>
-            <span className="text-[#FF4D6D]">A {formatUsd(orderbook.ask_depth_1pct_usd)}</span>
+      <div className="pt-2.5 hairline-t grid grid-cols-2 gap-3 text-[10px] font-mono-num">
+        <div>
+          <div className="text-[var(--text-muted)]">±1% Book Depth</div>
+          <div className="mt-0.5 flex justify-between font-medium">
+            <span style={{ color: "var(--bull)" }}>B {formatUsd(orderbook.bid_depth_1pct_usd)}</span>
+            <span style={{ color: "var(--bear)" }}>A {formatUsd(orderbook.ask_depth_1pct_usd)}</span>
           </div>
         </div>
-        <div className="framer-well rounded-lg p-2">
-          <div className="text-zinc-500">Nearest Walls</div>
-          <div className="mt-0.5 flex justify-between">
-            <span className="text-[#FF4D6D]">
+        <div className="border-l border-[var(--border-hairline)] pl-3">
+          <div className="text-[var(--text-muted)]">Nearest Walls</div>
+          <div className="mt-0.5 flex justify-between font-medium">
+            <span style={{ color: "var(--bear)" }}>
               A {orderbook.nearest_ask_wall_price ? formatPrice(orderbook.nearest_ask_wall_price) : "—"}
             </span>
-            <span className="text-[#00E599]">
+            <span style={{ color: "var(--bull)" }}>
               B {orderbook.nearest_bid_wall_price ? formatPrice(orderbook.nearest_bid_wall_price) : "—"}
             </span>
           </div>

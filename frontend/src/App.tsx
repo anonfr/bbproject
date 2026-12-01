@@ -7,12 +7,16 @@ import { LiveLiqTape } from "./components/LiveLiqTape";
 import { PriceClusterChart, type ChartInterval } from "./components/PriceClusterChart";
 import { ScoreBreakdownCard } from "./components/ScoreBreakdownCard";
 import { SqueezeScanner } from "./components/SqueezeScanner";
-import { TopNav, type WorkspaceTab } from "./components/TopNav";
+import { TopNav, type ThemeMode, type WorkspaceTab } from "./components/TopNav";
 import { useLiveStream } from "./hooks/useLiveStream";
 import type { AiStrategistThesis, AssetDetailResponse, EventBacktestResult } from "./types/market";
 
 export default function App() {
   const { scanner, liquidations, wsConnected, refreshScanner } = useLiveStream();
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem("sr_theme");
+    return saved === "dark" ? "dark" : "light";
+  });
   const [selectedBase, setSelectedBase] = useState<string>("BTC");
   const [interval, setInterval] = useState<ChartInterval>("1h");
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal");
@@ -28,6 +32,11 @@ export default function App() {
   const [thesis, setThesis] = useState<AiStrategistThesis | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    localStorage.setItem("sr_theme", theme);
+  }, [theme]);
 
   const [didAutoSelect, setDidAutoSelect] = useState(false);
   useEffect(() => {
@@ -111,30 +120,31 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen text-zinc-100 flex flex-col">
+    <div className="min-h-screen flex flex-col">
       <TopNav
         scanner={scanner}
         liquidations={liquidations}
         wsConnected={wsConnected}
         activeTab={activeTab}
         onTabChange={setActiveTab}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
         onSelectBase={handleSelectBase}
         onRefresh={handleForceRefresh}
         refreshing={refreshing}
       />
 
-      <main className="flex-1 p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 max-w-[1920px] w-full mx-auto">
-        <div className="lg:col-span-3 xl:col-span-2 lg:h-[calc(100vh-104px)] lg:sticky lg:top-[80px]">
+      <main className="flex-1 p-3 lg:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 max-w-[1920px] w-full mx-auto">
+        <div className="lg:col-span-3 xl:col-span-2 lg:h-[calc(100vh-76px)] lg:sticky lg:top-[62px]">
           <SqueezeScanner rows={scanner} selectedBase={selectedBase} onSelect={handleSelectBase} />
         </div>
 
-        <div className="lg:col-span-9 xl:col-span-10 space-y-4">
+        <div className="lg:col-span-9 xl:col-span-10 space-y-3.5">
           {detail ? (
             <>
               <ScoreBreakdownCard detail={detail} />
 
-              {/* Mobile tab bar */}
-              <div className="flex md:hidden items-center p-1 rounded-xl framer-card text-xs">
+              <div className="flex md:hidden items-center p-1 panel text-xs">
                 {(
                   [
                     ["terminal", "Chart & Ladder"],
@@ -145,8 +155,10 @@ export default function App() {
                   <button
                     key={id}
                     onClick={() => setActiveTab(id)}
-                    className={`flex-1 py-1.5 rounded-lg font-medium transition cursor-pointer ${
-                      activeTab === id ? "bg-white/[0.1] text-white" : "text-zinc-400"
+                    className={`flex-1 py-1.5 rounded font-medium transition cursor-pointer ${
+                      activeTab === id
+                        ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)]"
                     }`}
                   >
                     {label}
@@ -156,7 +168,7 @@ export default function App() {
 
               {activeTab === "terminal" && (
                 <>
-                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
                     <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-8 2xl:col-span-9"}>
                       <PriceClusterChart
                         symbol={detail.symbol}
@@ -164,6 +176,7 @@ export default function App() {
                         onIntervalChange={setInterval}
                         candles={detail.candles}
                         clusters={detail.clusters}
+                        theme={theme}
                         loading={detailLoading}
                         expanded={chartExpanded}
                         onToggleExpand={() => setChartExpanded((v) => !v)}
@@ -179,7 +192,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                  <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
                     <div className="xl:col-span-6">
                       <AiStrategistPanel
                         thesis={thesis}
@@ -202,7 +215,7 @@ export default function App() {
               )}
 
               {activeTab === "intelligence" && (
-                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
                   <div className="xl:col-span-6">
                     <AiStrategistPanel
                       thesis={thesis}
@@ -224,7 +237,7 @@ export default function App() {
               )}
 
               {(activeTab === "orderflow" || activeTab === "terminal") && (
-                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
                   <div className="xl:col-span-7">
                     <CrossVenueMatrix
                       venues={detail.venues}
@@ -243,7 +256,7 @@ export default function App() {
               )}
             </>
           ) : (
-            <div className="framer-card rounded-2xl p-14 text-center text-sm text-zinc-400">
+            <div className="panel p-14 text-center text-sm text-[var(--text-muted)]">
               {detailLoading
                 ? `Loading 4-venue microstructure for ${selectedBase}...`
                 : "Initializing SqueezeRadar..."}

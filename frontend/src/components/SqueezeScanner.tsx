@@ -34,13 +34,13 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
   const exactMatchExists = rows.some((r) => r.base === cleanQuery);
 
   return (
-    <aside className="framer-card rounded-2xl flex flex-col overflow-hidden h-full">
-      <div className="p-3.5 border-b border-white/[0.06] space-y-2.5">
+    <aside className="panel flex flex-col overflow-hidden h-full">
+      <div className="p-3 hairline-b space-y-2.5">
         <div className="flex items-center justify-between">
-          <h2 className="text-xs font-semibold tracking-wide text-zinc-200">
-            Markets <span className="text-zinc-500 font-mono-num ml-1">{rows.length}</span>
+          <h2 className="text-xs font-semibold text-[var(--text-primary)]">
+            Markets <span className="text-[var(--text-muted)] font-mono-num ml-1">{rows.length}</span>
           </h2>
-          <span className="text-[10px] text-zinc-500">Rank by squeeze</span>
+          <span className="text-[10px] text-[var(--text-muted)]">Squeeze Rank</span>
         </div>
 
         <form
@@ -50,26 +50,26 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
           }}
           className="relative"
         >
-          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-2.5" />
+          <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-2" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search ticker..."
-            className="w-full bg-white/[0.03] border border-white/[0.07] rounded-lg pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-white/25 transition"
+            placeholder="Filter or type perp..."
+            className="w-full panel-subtle rounded-md pl-8 pr-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
           />
         </form>
 
         {cleanQuery && !exactMatchExists && (
           <button
             onClick={() => onSelect(cleanQuery)}
-            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#00E599]/10 hover:bg-[#00E599]/15 border border-[#00E599]/25 text-xs text-[#00E599] transition cursor-pointer"
+            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md panel-subtle hover:bg-[var(--bg-hover)] text-xs text-[var(--text-primary)] transition cursor-pointer"
           >
-            <span>Load {cleanQuery}USDT</span>
+            <span>Inspect {cleanQuery}USDT</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         )}
 
-        <div className="grid grid-cols-4 gap-1 bg-white/[0.025] p-0.5 rounded-lg border border-white/[0.05] text-[10px]">
+        <div className="grid grid-cols-4 gap-1 p-0.5 rounded-md panel-subtle text-[10px]">
           {(
             [
               ["TOP", "Top"],
@@ -81,10 +81,10 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
             <button
               key={mode}
               onClick={() => setSortMode(mode)}
-              className={`py-1 rounded-md font-medium transition cursor-pointer ${
+              className={`py-1 rounded font-medium transition cursor-pointer ${
                 sortMode === mode
-                  ? "bg-white/[0.09] text-white"
-                  : "text-zinc-500 hover:text-zinc-300"
+                  ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
               {label}
@@ -93,12 +93,12 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto divide-y divide-white/[0.04]">
+      <div className="flex-1 overflow-y-auto hairline-divide">
         {filtered.length === 0 ? (
-          <div className="p-6 text-center text-xs text-zinc-500">
+          <div className="p-6 text-center text-xs text-[var(--text-muted)]">
             {rows.length === 0
-              ? "Loading 53-pair derivatives feed..."
-              : `Press Enter to inspect ${cleanQuery}USDT`}
+              ? "Loading derivatives feed..."
+              : `Press Enter to load ${cleanQuery}USDT`}
           </div>
         ) : (
           filtered.map((row) => {
@@ -111,42 +111,37 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
               <button
                 key={row.base}
                 onClick={() => onSelect(row.base)}
-                className={`w-full text-left px-3.5 py-2.5 transition cursor-pointer ${
-                  active
-                    ? "bg-white/[0.06] border-l-2 border-l-[#00E599]"
-                    : "hover:bg-white/[0.03] border-l-2 border-l-transparent"
+                className={`w-full text-left px-3 py-2.5 transition cursor-pointer ${
+                  active ? "bg-[var(--bg-hover)]" : "hover:bg-[var(--bg-subtle)]"
                 }`}
+                style={{
+                  borderLeft: active ? "2px solid var(--text-primary)" : "2px solid transparent",
+                }}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${badge.dot}`} />
-                    <span className="font-semibold text-xs text-white tracking-tight">{row.base}</span>
-                    <span className="text-[10px] text-zinc-500 truncate">{badge.label}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-semibold text-xs text-[var(--text-primary)]">
+                      {row.base}
+                    </span>
+                    <span className="text-[10px] text-[var(--text-muted)] truncate">
+                      {badge.label}
+                    </span>
                   </div>
-                  <span className="font-mono-num text-[11px] font-medium text-zinc-200 shrink-0">
+                  <span className="font-mono-num text-[11px] font-medium text-[var(--text-primary)] shrink-0">
                     {formatPrice(row.price)}
                   </span>
                 </div>
 
-                <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono-num">
-                  <span className="text-zinc-500">
-                    OI {formatUsd(row.oi_total_usd)}{" "}
-                    <span className={row.oi_change_4h_pct >= 0 ? "text-zinc-300" : "text-zinc-500"}>
-                      ({formatPct(row.oi_change_4h_pct, 1)})
-                    </span>
+                <div className="mt-1 flex items-center justify-between text-[10px] font-mono-num">
+                  <span className="text-[var(--text-muted)]">
+                    OI {formatUsd(row.oi_total_usd)} ({formatPct(row.oi_change_4h_pct, 1)})
                   </span>
-                  <span className={isShort ? "text-[#00E599]" : "text-[#FF4D6D]"}>
+                  <span
+                    className="font-semibold"
+                    style={{ color: isShort ? "var(--bull)" : "var(--bear)" }}
+                  >
                     {isShort ? "SQ" : "FL"} {domScore.toFixed(0)}
                   </span>
-                </div>
-
-                <div className="mt-1.5 h-1 bg-white/[0.05] rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      isShort ? "bg-[#00E599]/80" : "bg-[#FF4D6D]/80"
-                    }`}
-                    style={{ width: `${Math.min(100, domScore)}%` }}
-                  />
                 </div>
               </button>
             );
