@@ -154,6 +154,11 @@ class MarketAggregator:
 
     async def stop(self) -> None:
         self.stop_event.set()
+        for q in list(self.ws_subscribers):
+            try:
+                q.put_nowait(None)
+            except asyncio.QueueFull:
+                pass
         for t in self._bg_tasks:
             t.cancel()
         try:

@@ -3,6 +3,7 @@ import { formatPct, formatPrice, formatUsd, regimeBadge } from "../utils/format"
 
 interface ScoreBreakdownCardProps {
   detail: AssetDetailResponse;
+  livePrice?: number | null;
 }
 
 const FACTORS: Array<{ key: keyof SqueezeScoreBreakdown; label: string; max: number }> = [
@@ -14,8 +15,9 @@ const FACTORS: Array<{ key: keyof SqueezeScoreBreakdown; label: string; max: num
   { key: "cross_venue_divergence", label: "Venue Spread", max: 8 },
 ];
 
-export function ScoreBreakdownCard({ detail }: ScoreBreakdownCardProps) {
+export function ScoreBreakdownCard({ detail, livePrice = null }: ScoreBreakdownCardProps) {
   const f = detail.features;
+  const displayPrice = livePrice ?? f.price;
   const badge = regimeBadge(f.regime);
   const isShortDom = detail.short_squeeze_score >= detail.long_squeeze_score;
   const activeBreakdown = isShortDom ? detail.breakdown_short : detail.breakdown_long;
@@ -52,7 +54,7 @@ export function ScoreBreakdownCard({ detail }: ScoreBreakdownCardProps) {
 
           <div className="mt-1.5 flex flex-wrap items-baseline gap-4 font-mono-num text-xs">
             <span className="text-2xl font-semibold text-[var(--text-primary)] tracking-tight">
-              {formatPrice(f.price)}
+              {formatPrice(displayPrice)}
             </span>
             <span
               className="font-medium"

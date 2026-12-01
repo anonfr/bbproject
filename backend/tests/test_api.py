@@ -426,3 +426,114 @@ def test_in_ui_byok_provider_override(monkeypatch):
     assert res.json()["headline"] == "DeepSeek UI Override Thesis"
     assert captured["api_key"] == "sk-user-ui-key"
     assert captured["model"] == "deepseek-reasoner"
+
+
+def test_parse_live_kline_and_mark_ws_scaling():
+    from app.services.exchanges.binance import parse_binance_kline_ws, parse_binance_mark_ws
+
+    kline_payload = {
+        "stream": "1000pepeusdt@kline_15m",
+        "data": {
+            "e": "kline",
+            "k": {
+                "t": 1796000000000,
+                "i": "15m",
+                "o": "0.012000",
+                "h": "0.012500",
+                "l": "0.011900",
+                "c": "0.012300",
+                "v": "1000000",
+                "V": "650000",
+                "x": False,
+            },
+        },
+    }
+    parsed = parse_binance_kline_ws(kline_payload, base="PEPE", interval="15m", scale=1000.0)
+    assert parsed is not None
+    assert parsed["type"] == "kline"
+    assert abs(parsed["price"] - 0.0000123) < 1e-12
+    assert parsed["candle"]["time"] == 1796000000
+    assert abs(parsed["candle"]["open"] - 0.0000120) < 1e-12
+    assert abs(parsed["candle"]["close"] - 0.0000123) < 1e-12
+    assert parsed["candle"]["cvd_delta"] > 0
+
+    mark_payload = {
+        "stream": "1000pepeusdt@markPrice@1s",
+        "data": {"e": "markPriceUpdate", "E": 1796000001000, "p": "0.012400", "i": "0.012350"},
+    }
+    mark = parse_binance_mark_ws(mark_payload, base="PEPE", scale=1000.0)
+    assert mark is not None
+    assert mark["type"] == "mark"
+    assert abs(mark["mark_price"] - 0.0000124) < 1e-12
+    assert abs(mark["index_price"] - 0.00001235) < 1e-12
+
+    from app.services.exchanges.bybit import parse_bybit_kline_ws, parse_bybit_ticker_ws
+
+    bb_kline = parse_bybit_kline_ws(
+        {
+            "topic": "kline.15.1000PEPEUSDT",
+            "data": [
+                {
+                    "start": 1796000000000,
+                    "open": "0.012000",
+                    "high": "0.012500",
+                    "low": "0.011900",
+                    "close": "0.012300",
+                    "turnover": "500000",
+                    "confirm": False,
+                }
+            ],
+        },
+        base="PEPE",
+        interval="15m",
+        scale=1000.0,
+    )
+    assert bb_kline is not None
+    assert abs(bb_kline["price"] - 0.0000123) < 1e-12
+    assert abs(bb_kline["candle"]["open"] - 0.0000120) < 1e-12
+
+    bb_tick = parse_bybit_ticker_ws(
+        {
+            "topic": "tickers.1000PEPEUSDT",
+            "ts": 1796000001000,
+            "data": {"lastPrice": "0.012350", "markPrice": "0.012400"},
+        },
+        base="PEPE",
+        scale=1000.0,
+    )
+    assert bb_tick is not None
+    assert abs(bb_tick["last_price"] - 0.00001235) < 1e-12
+    assert abs(bb_tick["mark_price"] - 0.0000124) < 1e-12
+
+
+def test_ws_ticker_route_streams_messages(monkeypatch):
+    async def _fake_stream(agg, base, interval, on_message, stop_event):
+        await on_message(
+            {
+                "type": "kline",
+                "base": base,
+                "interval": interval,
+                "price": 60123.5,
+                "is_closed": False,
+                "candle": {
+                    "time": 1796000000,
+                    "open": 60000.0,
+                    "high": 60200.0,
+                    "low": 59950.0,
+                    "close": 60123.5,
+                    "volume": 1000000.0,
+                    "taker_buy_volume": 600000.0,
+                    "cvd_delta": 200000.0,
+                },
+            }
+        )
+        await stop_event.wait()
+
+    monkeypatch.setattr("app.api.routes.stream_live_asset_feed", _fake_stream)
+    client = _client()
+    with client.websocket_connect("/api/ws/ticker/BTC?interval=15m") as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "kline"
+        assert msg["base"] == "BTC"
+        assert msg["interval"] == "15m"
+        assert msg["price"] == 60123.5

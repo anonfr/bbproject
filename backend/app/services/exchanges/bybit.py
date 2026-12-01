@@ -35,6 +35,90 @@ def parse_bybit_liq_side(raw_side: str | None) -> str:
     return "LONG_LIQ" if raw_side == "Buy" else "SHORT_LIQ"
 
 
+def _normalize_bybit_kline_bar(
+    *,
+    ts_sec: int,
+    o: float,
+    h: float,
+    l: float,
+    c: float,
+    turnover: float,
+    scale: float = 1.0,
+) -> dict:
+    """Normalize a Bybit v5 OHLC + turnover bar and estimate taker CVD delta."""
+    eff_scale = scale if scale > 0 else 1.0
+    o_n, h_n, l_n, c_n = o / eff_scale, h / eff_scale, l / eff_scale, c / eff_scale
+    rng = max(h_n - l_n, 1e-12)
+    buy_share = max(0.2, min(0.8, 0.5 + 0.35 * ((c_n - o_n) / rng)))
+    taker_buy_usd = turnover * buy_share
+    return {
+        "time": ts_sec,
+        "open": o_n,
+        "high": h_n,
+        "low": l_n,
+        "close": c_n,
+        "volume": turnover,
+        "taker_buy_volume": taker_buy_usd,
+        "cvd_delta": taker_buy_usd - (turnover - taker_buy_usd),
+    }
+
+
+def parse_bybit_kline_ws(payload: dict, base: str, interval: str, scale: float = 1.0) -> dict | None:
+    """Normalize a Bybit v5 kline WebSocket frame into a live candle message."""
+    topic = payload.get("topic", "")
+    bb_iv = BYBIT_INTERVAL_MAP.get(interval)
+    if not bb_iv or not topic.startswith(f"kline.{bb_iv}."):
+        return None
+    rows = payload.get("data") or []
+    if not rows:
+        return None
+    k = rows[-1]
+    c = float(k.get("close") or 0.0)
+    if c <= 0:
+        return None
+    candle = _normalize_bybit_kline_bar(
+        ts_sec=int(int(k["start"]) // 1000),
+        o=float(k["open"]),
+        h=float(k["high"]),
+        l=float(k["low"]),
+        c=c,
+        turnover=float(k.get("turnover") or 0.0),
+        scale=scale,
+    )
+    return {
+        "type": "kline",
+        "base": base,
+        "interval": interval,
+        "price": candle["close"],
+        "is_closed": bool(k.get("confirm", False)),
+        "candle": candle,
+    }
+
+
+def parse_bybit_ticker_ws(payload: dict, base: str, scale: float = 1.0) -> dict | None:
+    """Normalize a Bybit v5 tickers WebSocket snapshot/delta frame."""
+    topic = payload.get("topic", "")
+    if not topic.startswith("tickers."):
+        return None
+    data = payload.get("data") or {}
+    if not isinstance(data, dict):
+        return None
+    eff_scale = scale if scale > 0 else 1.0
+    last_raw = float(data.get("lastPrice") or 0.0)
+    mark_raw = float(data.get("markPrice") or 0.0)
+    index_raw = float(data.get("indexPrice") or 0.0)
+    if last_raw <= 0 and mark_raw <= 0:
+        return None
+    return {
+        "type": "mark",
+        "base": base,
+        "last_price": (last_raw / eff_scale) if last_raw > 0 else None,
+        "mark_price": (mark_raw / eff_scale) if mark_raw > 0 else (last_raw / eff_scale),
+        "index_price": (index_raw / eff_scale) if index_raw > 0 else None,
+        "ts_ms": int(payload.get("ts") or 0),
+    }
+
+
 class BybitLinearClient:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
@@ -125,28 +209,16 @@ class BybitLinearClient:
         rows = list(reversed(payload.get("result", {}).get("list", [])))
         bars: list[CandleBar] = []
         for row in rows:
-            o = float(row[1]) / spec.bybit_scale
-            h = float(row[2]) / spec.bybit_scale
-            l = float(row[3]) / spec.bybit_scale
-            c = float(row[4]) / spec.bybit_scale
-            turnover = float(row[6] or 0)
-            # Approximate directional CVD impulse from candle close position within bar range
-            rng = max(h - l, 1e-12)
-            buy_share = max(0.2, min(0.8, 0.5 + 0.35 * ((c - o) / rng)))
-            taker_buy_usd = turnover * buy_share
-            delta_usd = (taker_buy_usd - (turnover - taker_buy_usd))
-            bars.append(
-                CandleBar(
-                    time=int(int(row[0]) // 1000),
-                    open=o,
-                    high=h,
-                    low=l,
-                    close=c,
-                    volume=turnover,
-                    taker_buy_volume=taker_buy_usd,
-                    cvd_delta=delta_usd,
-                )
+            fields = _normalize_bybit_kline_bar(
+                ts_sec=int(int(row[0]) // 1000),
+                o=float(row[1]),
+                h=float(row[2]),
+                l=float(row[3]),
+                c=float(row[4]),
+                turnover=float(row[6] or 0),
+                scale=spec.bybit_scale,
             )
+            bars.append(CandleBar(**fields))
         return bars
 
     async def fetch_orderbook(self, base: str, limit: int = 200) -> dict:
@@ -227,3 +299,51 @@ async def stream_bybit_liquidations(
         finally:
             if hb_task:
                 hb_task.cancel()
+
+
+async def stream_bybit_asset_feed(
+    base: str,
+    interval: str,
+    on_message: Callable[[dict], Awaitable[None]],
+    stop_event: asyncio.Event,
+    first_frame_timeout: float = 3.0,
+) -> bool:
+    """Stream real-time kline + ticker updates from Bybit Linear WS; return False if unlisted/unavailable."""
+    spec = get_spec(base)
+    bb_iv = BYBIT_INTERVAL_MAP.get(interval, "15")
+    args = [f"kline.{bb_iv}.{spec.bybit}", f"tickers.{spec.bybit}"]
+    got_any_frame = False
+    hb_task: asyncio.Task | None = None
+    try:
+        async with websockets.connect(
+            BYBIT_WS, open_timeout=4.0, close_timeout=0.5, ping_interval=None
+        ) as ws:
+            await ws.send(json.dumps({"op": "subscribe", "args": args}))
+
+            async def _heartbeat() -> None:
+                while not stop_event.is_set():
+                    await asyncio.sleep(20.0)
+                    await ws.send(json.dumps({"op": "ping"}))
+
+            hb_task = asyncio.create_task(_heartbeat())
+            while not stop_event.is_set():
+                timeout = first_frame_timeout if not got_any_frame else 30.0
+                raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+                payload = json.loads(raw)
+                if payload.get("op") == "subscribe" and payload.get("success") is False:
+                    logger.debug("Bybit subscribe rejected for %s: %s", base, payload.get("ret_msg"))
+                    return False
+                msg = parse_bybit_kline_ws(payload, base=base, interval=interval, scale=spec.bybit_scale)
+                if msg is None:
+                    msg = parse_bybit_ticker_ws(payload, base=base, scale=spec.bybit_scale)
+                if msg is not None:
+                    got_any_frame = True
+                    await on_message(msg)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("Bybit asset stream ended for %s (%s): %s", base, interval, exc)
+    finally:
+        if hb_task:
+            hb_task.cancel()
+    return got_any_frame

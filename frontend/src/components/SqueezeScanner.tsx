@@ -7,6 +7,7 @@ interface SqueezeScannerProps {
   rows: ScannerRow[];
   selectedBase: string;
   onSelect: (base: string) => void;
+  liveSelectedPrice?: number | null;
 }
 
 type SortMode = "TOP" | "VOL" | "SHORT" | "LONG" | "OI";
@@ -14,7 +15,12 @@ type SortMode = "TOP" | "VOL" | "SHORT" | "LONG" | "OI";
 const PINNED_BASES = ["BTC", "ETH"] as const;
 const DEFAULT_VISIBLE_LIMIT = 80;
 
-export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerProps) {
+export function SqueezeScanner({
+  rows,
+  selectedBase,
+  onSelect,
+  liveSelectedPrice = null,
+}: SqueezeScannerProps) {
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<SortMode>("TOP");
   const [showAll, setShowAll] = useState(false);
@@ -92,7 +98,7 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
             <span className="text-[10px] text-[var(--text-muted)] truncate">{badge.label}</span>
           </div>
           <span className="font-mono-num text-[11px] font-medium text-[var(--text-primary)] shrink-0">
-            {formatPrice(row.price)}
+            {formatPrice(active && liveSelectedPrice ? liveSelectedPrice : row.price)}
           </span>
         </div>
 

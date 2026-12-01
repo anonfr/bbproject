@@ -191,23 +191,17 @@ class BinanceFuturesClient:
         r.raise_for_status()
         bars: list[CandleBar] = []
         for row in r.json():
-            vol = float(row[5])
-            taker_buy = float(row[9])
-            taker_sell = max(0.0, vol - taker_buy)
-            close_raw = float(row[4])
-            delta_usd = (taker_buy - taker_sell) * close_raw
-            bars.append(
-                CandleBar(
-                    time=int(row[0] // 1000),
-                    open=float(row[1]) / spec.binance_scale,
-                    high=float(row[2]) / spec.binance_scale,
-                    low=float(row[3]) / spec.binance_scale,
-                    close=close_raw / spec.binance_scale,
-                    volume=vol * close_raw,
-                    taker_buy_volume=taker_buy * close_raw,
-                    cvd_delta=delta_usd,
-                )
+            fields = _normalize_kline_bar(
+                ts_sec=int(row[0] // 1000),
+                o=float(row[1]),
+                h=float(row[2]),
+                l=float(row[3]),
+                c=float(row[4]),
+                vol=float(row[5]),
+                taker_buy=float(row[9]),
+                scale=spec.binance_scale,
             )
+            bars.append(CandleBar(**fields))
         return bars
 
     async def fetch_oi_history(self, base: str, period: str = "15m", limit: int = 96) -> list[dict]:
@@ -332,3 +326,111 @@ async def stream_binance_liquidations(
             logger.warning("Binance WS disconnected (%s), reconnecting in %.1fs", exc, backoff)
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2.0, 30.0)
+
+
+def _normalize_kline_bar(
+    *,
+    ts_sec: int,
+    o: float,
+    h: float,
+    l: float,
+    c: float,
+    vol: float,
+    taker_buy: float,
+    scale: float = 1.0,
+) -> dict:
+    """Normalize Binance kline OHLCV values using the venue scale factor."""
+    eff_scale = scale if scale > 0 else 1.0
+    taker_sell = max(0.0, vol - taker_buy)
+    return {
+        "time": ts_sec,
+        "open": o / eff_scale,
+        "high": h / eff_scale,
+        "low": l / eff_scale,
+        "close": c / eff_scale,
+        "volume": vol * c,
+        "taker_buy_volume": taker_buy * c,
+        "cvd_delta": (taker_buy - taker_sell) * c,
+    }
+
+
+def parse_binance_kline_ws(payload: dict, base: str, interval: str, scale: float = 1.0) -> dict | None:
+    """Normalize a Binance Futures combined @kline WebSocket frame into a live candle message."""
+    data = payload.get("data", payload)
+    k = data.get("k")
+    if not isinstance(k, dict) or k.get("i") != interval:
+        return None
+    close_raw = float(k.get("c") or 0.0)
+    if close_raw <= 0:
+        return None
+    candle = _normalize_kline_bar(
+        ts_sec=int(k["t"] // 1000),
+        o=float(k["o"]),
+        h=float(k["h"]),
+        l=float(k["l"]),
+        c=close_raw,
+        vol=float(k.get("v") or 0.0),
+        taker_buy=float(k.get("V") or 0.0),
+        scale=scale,
+    )
+    return {
+        "type": "kline",
+        "base": base,
+        "interval": interval,
+        "price": candle["close"],
+        "is_closed": bool(k.get("x", False)),
+        "candle": candle,
+    }
+
+
+def parse_binance_mark_ws(payload: dict, base: str, scale: float = 1.0) -> dict | None:
+    """Normalize a Binance Futures combined @markPrice@1s WebSocket frame."""
+    data = payload.get("data", payload)
+    if data.get("e") != "markPriceUpdate":
+        return None
+    eff_scale = scale if scale > 0 else 1.0
+    mark_raw = float(data.get("p") or 0.0)
+    if mark_raw <= 0:
+        return None
+    index_raw = float(data.get("i") or 0.0)
+    return {
+        "type": "mark",
+        "base": base,
+        "mark_price": mark_raw / eff_scale,
+        "index_price": (index_raw / eff_scale) if index_raw > 0 else None,
+        "ts_ms": int(data.get("E") or 0),
+    }
+
+
+async def stream_binance_asset_feed(
+    base: str,
+    interval: str,
+    on_message: Callable[[dict], Awaitable[None]],
+    stop_event: asyncio.Event,
+    first_frame_timeout: float = 2.0,
+) -> bool:
+    """Stream real-time kline + mark price ticks from Binance WS; return False if silent/unavailable."""
+    spec = get_spec(base)
+    sym_lower = spec.binance.lower()
+    url = f"wss://fstream.binance.com/stream?streams={sym_lower}@kline_{interval}/{sym_lower}@markPrice@1s"
+    got_any_frame = False
+    try:
+        async with websockets.connect(
+            url, open_timeout=2.0, close_timeout=0.2, ping_interval=20, ping_timeout=20
+        ) as ws:
+            while not stop_event.is_set():
+                timeout = first_frame_timeout if not got_any_frame else 30.0
+                raw = await asyncio.wait_for(ws.recv(), timeout=timeout)
+                payload = json.loads(raw)
+                msg = parse_binance_kline_ws(payload, base=base, interval=interval, scale=spec.binance_scale)
+                if msg is None:
+                    msg = parse_binance_mark_ws(payload, base=base, scale=spec.binance_scale)
+                if msg is not None:
+                    got_any_frame = True
+                    await on_message(msg)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("Binance asset stream ended for %s (%s): %s", base, interval, exc)
+    return got_any_frame
+

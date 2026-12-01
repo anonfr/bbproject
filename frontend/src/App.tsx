@@ -8,6 +8,7 @@ import { PriceClusterChart, type ChartInterval } from "./components/PriceCluster
 import { ScoreBreakdownCard } from "./components/ScoreBreakdownCard";
 import { SqueezeScanner } from "./components/SqueezeScanner";
 import { TopNav, type ThemeMode, type WorkspaceTab } from "./components/TopNav";
+import { useLiveAssetTicker } from "./hooks/useLiveAssetTicker";
 import { useLiveStream } from "./hooks/useLiveStream";
 import type {
   AiStrategistThesis,
@@ -26,6 +27,10 @@ export default function App() {
   });
   const [selectedBase, setSelectedBase] = useState<string>("BTC");
   const [interval, setInterval] = useState<ChartInterval>("1h");
+  const { liveCandle, livePrice, liveMarkPrice, tickerConnected } = useLiveAssetTicker(
+    selectedBase,
+    interval
+  );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("overview");
   const [chartExpanded, setChartExpanded] = useState(false);
 
@@ -223,6 +228,8 @@ export default function App() {
     setRefreshing(false);
   };
 
+  const currentLivePrice = livePrice ?? liveMarkPrice ?? detail?.features.price ?? null;
+
   return (
     <div className="min-h-screen flex flex-col">
       <TopNav
@@ -240,7 +247,12 @@ export default function App() {
 
       <main className="flex-1 p-3 lg:p-4 grid grid-cols-1 lg:grid-cols-12 gap-3.5 max-w-[1920px] w-full mx-auto">
         <div className="lg:col-span-3 xl:col-span-2 lg:h-[calc(100vh-76px)] lg:sticky lg:top-[62px]">
-          <SqueezeScanner rows={scanner} selectedBase={selectedBase} onSelect={handleSelectBase} />
+          <SqueezeScanner
+            rows={scanner}
+            selectedBase={selectedBase}
+            onSelect={handleSelectBase}
+            liveSelectedPrice={currentLivePrice}
+          />
         </div>
 
         <div className="lg:col-span-9 xl:col-span-10 space-y-3.5">
@@ -261,7 +273,7 @@ export default function App() {
 
           {detail ? (
             <>
-              <ScoreBreakdownCard detail={detail} />
+              <ScoreBreakdownCard detail={detail} livePrice={currentLivePrice} />
 
               <div className="flex md:hidden items-center p-1 panel text-xs">
                 {(
@@ -297,6 +309,9 @@ export default function App() {
                           setInterval(iv);
                         }}
                         candles={detail.candles}
+                        liveCandle={liveCandle}
+                        livePrice={currentLivePrice}
+                        tickerConnected={tickerConnected}
                         clusters={detail.clusters}
                         theme={theme}
                         loading={detailLoading}
@@ -306,7 +321,7 @@ export default function App() {
                     </div>
                     <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-4 2xl:col-span-3"}>
                       <LiquidationHeatmapPanel
-                        currentPrice={detail.features.price}
+                        currentPrice={currentLivePrice ?? detail.features.price}
                         interval={interval}
                         clusters={detail.clusters}
                         orderbook={detail.orderbook}
@@ -369,6 +384,7 @@ export default function App() {
                       venues={detail.venues}
                       dispersionBps={detail.features.funding_dispersion_bps}
                       avgBasisBps={detail.features.avg_basis_bps}
+                      liveBinanceMark={liveMarkPrice}
                     />
                   </div>
                   <div className="xl:col-span-5">

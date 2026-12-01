@@ -12,7 +12,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { CandleBar, LiquidationCluster } from "../types/market";
-import { formatUsd } from "../utils/format";
+import { formatPrice, formatUsd } from "../utils/format";
 import type { ThemeMode } from "./TopNav";
 
 export type ChartInterval = "15m" | "1h" | "4h" | "1d";
@@ -22,6 +22,9 @@ interface PriceClusterChartProps {
   interval: ChartInterval;
   onIntervalChange: (iv: ChartInterval) => void;
   candles: CandleBar[];
+  liveCandle?: CandleBar | null;
+  livePrice?: number | null;
+  tickerConnected?: boolean;
   clusters: LiquidationCluster[];
   theme: ThemeMode;
   loading?: boolean;
@@ -66,11 +69,41 @@ function pickSpacedClusters(
   return picked;
 }
 
+function applyLiveBar(
+  candleSeries: ISeriesApi<"Candlestick">,
+  cvdSeries: ISeriesApi<"Histogram">,
+  bar: CandleBar,
+  isLight: boolean
+) {
+  candleSeries.update({
+    time: bar.time as UTCTimestamp,
+    open: bar.open,
+    high: bar.high,
+    low: bar.low,
+    close: bar.close,
+  });
+  cvdSeries.update({
+    time: bar.time as UTCTimestamp,
+    value: Math.abs(bar.cvd_delta),
+    color:
+      bar.cvd_delta >= 0
+        ? isLight
+          ? "rgba(5, 150, 105, 0.25)"
+          : "rgba(16, 185, 129, 0.3)"
+        : isLight
+          ? "rgba(225, 29, 72, 0.24)"
+          : "rgba(244, 63, 94, 0.3)",
+  });
+}
+
 export function PriceClusterChart({
   symbol,
   interval,
   onIntervalChange,
   candles,
+  liveCandle = null,
+  livePrice = null,
+  tickerConnected = false,
   clusters,
   theme,
   loading = false,
@@ -83,6 +116,9 @@ export function PriceClusterChart({
   const cvdSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const didInitialZoomRef = useRef(false);
+  const lastCandleTimeRef = useRef<number>(0);
+  const liveCandleRef = useRef<CandleBar | null>(liveCandle);
+  liveCandleRef.current = liveCandle;
 
   const historyDays = useMemo(() => {
     if (candles.length < 2) return "0d";
@@ -167,6 +203,7 @@ export function PriceClusterChart({
     cvdSeriesRef.current = cvdSeries;
     priceLinesRef.current = [];
     didInitialZoomRef.current = false;
+    lastCandleTimeRef.current = 0;
 
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -238,6 +275,14 @@ export function PriceClusterChart({
       }))
     );
 
+    const restLastTime = candles[candles.length - 1].time;
+    lastCandleTimeRef.current = restLastTime;
+    const latestLive = liveCandleRef.current;
+    if (latestLive && latestLive.time >= restLastTime) {
+      applyLiveBar(candleSeries, cvdSeries, latestLive, isLight);
+      lastCandleTimeRef.current = latestLive.time;
+    }
+
     // Clear previous price lines before drawing new spaced clusters
     for (const line of priceLinesRef.current) {
       candleSeries.removePriceLine(line);
@@ -281,11 +326,34 @@ export function PriceClusterChart({
     }
   }, [candles, clusters, interval, symbol, theme]);
 
+  // Apply live tick updates in-place via series.update() without resetting zoom or price lines
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    const cvdSeries = cvdSeriesRef.current;
+    if (!liveCandle || !candleSeries || !cvdSeries) return;
+    if (lastCandleTimeRef.current === 0 || liveCandle.time < lastCandleTimeRef.current) return;
+
+    applyLiveBar(candleSeries, cvdSeries, liveCandle, theme === "light");
+    lastCandleTimeRef.current = liveCandle.time;
+  }, [liveCandle, interval, symbol, theme]);
+
+  const headerPrice = livePrice ?? liveCandle?.close ?? (candles.length > 0 ? candles[candles.length - 1].close : null);
+
   return (
     <div className="panel overflow-hidden flex flex-col">
       <div className="px-4 py-2.5 hairline-b flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs font-semibold text-[var(--text-primary)]">{symbol}</span>
+          {headerPrice !== null && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-mono-num font-semibold text-[var(--text-primary)]">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${tickerConnected ? "animate-pulse" : ""}`}
+                style={{ backgroundColor: tickerConnected ? "var(--bull)" : "var(--text-muted)" }}
+                title={tickerConnected ? "Real-time Binance WS stream" : "Connecting live stream"}
+              />
+              {formatPrice(headerPrice)}
+            </span>
+          )}
           <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
             {candles.length} bars · {historyDays}
           </span>
