@@ -94,62 +94,72 @@ Both **Short Squeeze Score** (upside forced-buyback risk) and **Long Flush Score
 
 ## Quick Start
 
-### Prerequisites (macOS / Windows / Linux)
-* **Git**
-  * macOS: `brew install git` (or `xcode-select --install`)
-  * Windows: `winget install Git.Git` (or download from [git-scm.com](https://git-scm.com/downloads))
-  * Linux (Ubuntu/Debian): `sudo apt update && sudo apt install -y git`
-* **Python `3.11+`** (`uv` or `pip`)
-* **Node.js `20+`** and `npm`
+### What You Need (Prerequisites)
 
-### 1. Clone the Repository
+| Requirement | Minimum Version | macOS Install | Windows Install | Linux (Ubuntu / Debian) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Git** | Any | `brew install git` | `winget install Git.Git` | `sudo apt install -y git` |
+| **Python** | `3.11+` | `brew install python@3.11` | `winget install Python.Python.3.11` | `sudo apt install -y python3 python3-venv python3-pip` |
+| **Node.js & npm** | `Node 20+` | `brew install node` | `winget install OpenJS.NodeJS.LTS` | `curl -fsSL https://deb.nodesource.com/setup_20.x \| sudo -E bash - && sudo apt install -y nodejs` |
+
+> **Exchange & AI Keys:** No exchange API keys are needed (uses live public Binance, Bybit, OKX & Hyperliquid feeds). Gemini / OpenAI keys in `backend/.env` are optional—without them, the built-in Deterministic Quant Reasoning Engine handles all analysis automatically.
+
+---
+
+### All-In-One Single Command (Clone + Install + Run Everything)
+
+**macOS / Linux:**
+```bash
+git clone https://github.com/anonfr/bbproject.git && cd bbproject && (cd backend && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && cp .env.example .env) && (cd frontend && npm install && npm run build) && chmod +x scripts/dev.sh && ./scripts/dev.sh
+```
+Open **http://localhost:5173** (or **http://localhost:8000**).
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/anonfr/bbproject.git; cd bbproject; python -m venv backend\.venv; .\backend\.venv\Scripts\pip install -e ".\backend[dev]"; copy backend\.env.example backend\.env; cd frontend; npm install; npm run build; cd ..\backend; .\.venv\Scripts\uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+Open **http://localhost:8000** (serves both the built UI and the API/WebSocket server).
+
+---
+
+### Step-by-Step Setup (If You Prefer Separate Terminals)
+
+#### 1. Clone the Repository
 ```bash
 git clone https://github.com/anonfr/bbproject.git
 cd bbproject
 ```
 
-### 2. Backend Setup
+#### 2. Start Backend (Terminal 1)
 
-**macOS / Linux:**
+macOS / Linux:
 ```bash
 cd backend
-python3 -m venv .venv   # or: uv venv --python 3.11
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]" # or: uv pip install -e ".[dev]"
-
-# Optional: configure Gemini or OpenAI key for LLM-powered thesis generation
-# (Works out of the box without any keys via the built-in Quant Reasoning Engine)
+pip install -e ".[dev]"
 cp .env.example .env
-
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-**Windows (PowerShell):**
+Windows (PowerShell):
 ```powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-
 copy .env.example .env
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### 3. Frontend Setup (macOS / Windows / Linux)
-Open a second terminal from the project root (`bbproject`):
+#### 3. Start Frontend (Terminal 2)
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-Open **http://localhost:5173** (or **http://localhost:8000** after running `npm run build` inside `frontend/`) in your browser.
-
-### One-Command Launch (macOS / Linux)
-```bash
-chmod +x scripts/dev.sh
-./scripts/dev.sh
-```
+Open **http://localhost:5173** in your browser.
 
 > **Cloud Deployment Note:** Deploy the backend in a **non-US region** (e.g., Frankfurt or Singapore on Render/Railway/Fly.io) to avoid `fapi.binance.com` HTTP 451 US geo-blocks (and even on US hosts, Bybit klines/orderbook fallback keeps charts operational). Because FastAPI serves `frontend/dist`, the entire app runs cleanly from one URL.
 
@@ -157,11 +167,18 @@ chmod +x scripts/dev.sh
 
 ## Running Tests & Verification
 
+Backend unit & API tests (macOS / Linux):
 ```bash
-# Backend unit & API tests
 cd backend && .venv/bin/pytest -v
+```
 
-# Frontend TypeScript check & production build
+Backend unit & API tests (Windows PowerShell):
+```powershell
+cd backend; .\.venv\Scripts\pytest -v
+```
+
+Frontend TypeScript check & production build:
+```bash
 cd frontend && npm run build
 ```
 
