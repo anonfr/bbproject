@@ -94,31 +94,56 @@ Both **Short Squeeze Score** (upside forced-buyback risk) and **Long Flush Score
 
 ## Quick Start
 
-### Prerequisites
-* Python `3.11+` (`uv` or `pip`)
-* Node.js `20+` and `npm`
+### Prerequisites (macOS / Windows / Linux)
+* **Git**
+  * macOS: `brew install git` (or `xcode-select --install`)
+  * Windows: `winget install Git.Git` (or download from [git-scm.com](https://git-scm.com/downloads))
+  * Linux (Ubuntu/Debian): `sudo apt update && sudo apt install -y git`
+* **Python `3.11+`** (`uv` or `pip`)
+* **Node.js `20+`** and `npm`
 
-### 1. Backend Setup
+### 1. Clone the Repository
+```bash
+git clone https://github.com/anonfr/bbproject.git
+cd bbproject
+```
+
+### 2. Backend Setup
+
+**macOS / Linux:**
 ```bash
 cd backend
-uv venv --python 3.11
-uv pip install -e ".[dev]"
+python3 -m venv .venv   # or: uv venv --python 3.11
+source .venv/bin/activate
+pip install -e ".[dev]" # or: uv pip install -e ".[dev]"
 
 # Optional: configure Gemini or OpenAI key for LLM-powered thesis generation
 # (Works out of the box without any keys via the built-in Quant Reasoning Engine)
 cp .env.example .env
 
-.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### 2. Frontend Setup
+**Windows (PowerShell):**
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+
+copy .env.example .env
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+### 3. Frontend Setup (macOS / Windows / Linux)
+Open a second terminal from the project root (`bbproject`):
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-Open **http://localhost:5173** (or **http://localhost:8000** when `frontend/dist` is built) in your browser.
+Open **http://localhost:5173** (or **http://localhost:8000** after running `npm run build` inside `frontend/`) in your browser.
 
 ### One-Command Launch (macOS / Linux)
 ```bash
