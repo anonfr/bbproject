@@ -5,7 +5,8 @@ interface CrossVenueMatrixProps {
   venues: VenueSnapshot[];
   dispersionBps: number;
   avgBasisBps: number;
-  liveBinanceMark?: number | null;
+  liveMarkPrice?: number | null;
+  liveMarkVenue?: VenueSnapshot["venue"] | null;
 }
 
 const VENUE_LABELS: Record<VenueSnapshot["venue"], { name: string; tag: string }> = {
@@ -19,7 +20,8 @@ export function CrossVenueMatrix({
   venues,
   dispersionBps,
   avgBasisBps,
-  liveBinanceMark = null,
+  liveMarkPrice = null,
+  liveMarkVenue = null,
 }: CrossVenueMatrixProps) {
   const totalOi = venues.reduce((a, b) => a + b.open_interest_usd, 0) || 1;
 
@@ -77,7 +79,7 @@ export function CrossVenueMatrix({
                     </div>
                   </td>
                   <td className="py-2.5 text-right text-[var(--text-primary)]">
-                    {formatPrice(v.venue === "binance" && liveBinanceMark ? liveBinanceMark : v.mark_price)}
+                    {formatPrice(liveMarkVenue === v.venue && liveMarkPrice ? liveMarkPrice : v.mark_price)}
                   </td>
                   <td
                     className="py-2.5 text-right font-semibold"

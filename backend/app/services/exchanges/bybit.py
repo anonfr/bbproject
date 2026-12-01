@@ -111,6 +111,7 @@ def parse_bybit_ticker_ws(payload: dict, base: str, scale: float = 1.0) -> dict 
         return None
     return {
         "type": "mark",
+        "venue": "bybit",
         "base": base,
         "last_price": (last_raw / eff_scale) if last_raw > 0 else None,
         "mark_price": (mark_raw / eff_scale) if mark_raw > 0 else (last_raw / eff_scale),

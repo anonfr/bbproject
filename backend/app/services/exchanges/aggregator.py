@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections import deque
@@ -126,7 +127,7 @@ class MarketAggregator:
 
         self._asset_cache: dict[str, tuple[float, AssetDetailResponse]] = {}
         self._backtest_cache: dict[tuple[str, str, float, int], tuple[float, EventBacktestResult]] = {}
-        self._ai_cache: dict[tuple[str, str, float], tuple[float, AiStrategistThesis]] = {}
+        self._ai_cache: dict[tuple[str, str, float, str], tuple[float, AiStrategistThesis]] = {}
         self._funding_cache: dict[str, tuple[float, list[dict]]] = {}
         self._ls_cache: dict[str, tuple[float, dict]] = {}
 
@@ -615,10 +616,12 @@ class MarketAggregator:
         bt_dir = direction or (
             "SHORT_SQUEEZE" if detail.short_squeeze_score >= detail.long_squeeze_score else "LONG_SQUEEZE"
         )
-        has_custom_override = bool((api_key or "").strip() or provider != "auto" or (model or "").strip())
-        key = (b, bt_dir, threshold)
+        cfg_digest = hashlib.sha256(
+            f"{provider}|{model or ''}|{(api_key or '').strip()}".encode("utf-8")
+        ).hexdigest()[:16]
+        key = (b, bt_dir, threshold, cfg_digest)
         now = time.time()
-        if not force and not has_custom_override and key in self._ai_cache:
+        if not force and key in self._ai_cache:
             ts, cached = self._ai_cache[key]
             if now - ts < 60.0:
                 return cached
@@ -632,6 +635,5 @@ class MarketAggregator:
             api_key_override=api_key,
             ollama_base_url_override=ollama_base_url,
         )
-        if not has_custom_override:
-            self._ai_cache[key] = (now, thesis)
+        self._ai_cache[key] = (now, thesis)
         return thesis

@@ -27,7 +27,7 @@ export default function App() {
   });
   const [selectedBase, setSelectedBase] = useState<string>("BTC");
   const [interval, setInterval] = useState<ChartInterval>("1h");
-  const { liveCandle, livePrice, liveMarkPrice, tickerConnected } = useLiveAssetTicker(
+  const { liveCandle, livePrice, liveMarkPrice, liveMarkVenue, tickerConnected } = useLiveAssetTicker(
     selectedBase,
     interval
   );
@@ -51,11 +51,7 @@ export default function App() {
     try {
       const raw = localStorage.getItem("sr_ai_config");
       if (raw) {
-        const parsed = { ...DEFAULT_AI_CONFIG, ...JSON.parse(raw) };
-        if (parsed.provider === "gemini" && parsed.model === "gemini-2.5-flash") {
-          parsed.model = "gemini-3.8-flash";
-        }
-        return parsed;
+        return { ...DEFAULT_AI_CONFIG, ...JSON.parse(raw) };
       }
     } catch {
       // ignore invalid storage
@@ -228,7 +224,11 @@ export default function App() {
     setRefreshing(false);
   };
 
-  const currentLivePrice = livePrice ?? liveMarkPrice ?? detail?.features.price ?? null;
+  const tickerMatchesDetail = detail?.base === selectedBase;
+  const activeScannerLivePrice = livePrice ?? liveMarkPrice ?? null;
+  const activeDetailLivePrice = tickerMatchesDetail
+    ? (livePrice ?? liveMarkPrice ?? detail?.features.price ?? null)
+    : (detail?.features.price ?? null);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -251,7 +251,7 @@ export default function App() {
             rows={scanner}
             selectedBase={selectedBase}
             onSelect={handleSelectBase}
-            liveSelectedPrice={currentLivePrice}
+            liveSelectedPrice={activeScannerLivePrice}
           />
         </div>
 
@@ -273,7 +273,7 @@ export default function App() {
 
           {detail ? (
             <>
-              <ScoreBreakdownCard detail={detail} livePrice={currentLivePrice} />
+              <ScoreBreakdownCard detail={detail} livePrice={activeDetailLivePrice} />
 
               <div className="flex md:hidden items-center p-1 panel text-xs">
                 {(
@@ -309,9 +309,9 @@ export default function App() {
                           setInterval(iv);
                         }}
                         candles={detail.candles}
-                        liveCandle={liveCandle}
-                        livePrice={currentLivePrice}
-                        tickerConnected={tickerConnected}
+                        liveCandle={tickerMatchesDetail ? liveCandle : null}
+                        livePrice={activeDetailLivePrice}
+                        tickerConnected={tickerMatchesDetail ? tickerConnected : false}
                         clusters={detail.clusters}
                         theme={theme}
                         loading={detailLoading}
@@ -321,7 +321,7 @@ export default function App() {
                     </div>
                     <div className={chartExpanded ? "xl:col-span-12" : "xl:col-span-4 2xl:col-span-3"}>
                       <LiquidationHeatmapPanel
-                        currentPrice={currentLivePrice ?? detail.features.price}
+                        currentPrice={activeDetailLivePrice ?? detail.features.price}
                         interval={interval}
                         clusters={detail.clusters}
                         orderbook={detail.orderbook}
@@ -384,7 +384,8 @@ export default function App() {
                       venues={detail.venues}
                       dispersionBps={detail.features.funding_dispersion_bps}
                       avgBasisBps={detail.features.avg_basis_bps}
-                      liveBinanceMark={liveMarkPrice}
+                      liveMarkPrice={tickerMatchesDetail ? liveMarkPrice : null}
+                      liveMarkVenue={tickerMatchesDetail ? liveMarkVenue : null}
                     />
                   </div>
                   <div className="xl:col-span-5">

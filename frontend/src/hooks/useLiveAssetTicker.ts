@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChartInterval } from "../components/PriceClusterChart";
-import type { CandleBar } from "../types/market";
+import type { CandleBar, VenueSnapshot } from "../types/market";
 
 interface UseLiveAssetTickerResult {
   liveCandle: CandleBar | null;
   livePrice: number | null;
   liveMarkPrice: number | null;
+  liveMarkVenue: VenueSnapshot["venue"] | null;
   tickerConnected: boolean;
 }
 
@@ -16,6 +17,7 @@ export function useLiveAssetTicker(
   const [liveCandle, setLiveCandle] = useState<CandleBar | null>(null);
   const [livePrice, setLivePrice] = useState<number | null>(null);
   const [liveMarkPrice, setLiveMarkPrice] = useState<number | null>(null);
+  const [liveMarkVenue, setLiveMarkVenue] = useState<VenueSnapshot["venue"] | null>(null);
   const [tickerConnected, setTickerConnected] = useState(false);
   const prevBaseRef = useRef(base);
 
@@ -27,6 +29,7 @@ export function useLiveAssetTicker(
       prevBaseRef.current = cleanBase;
       setLivePrice(null);
       setLiveMarkPrice(null);
+      setLiveMarkVenue(null);
     }
     setLiveCandle(null);
     setTickerConnected(false);
@@ -62,6 +65,9 @@ export function useLiveAssetTicker(
           } else if (msg.type === "mark" && msg.base === cleanBase) {
             if (typeof msg.mark_price === "number" && msg.mark_price > 0) {
               setLiveMarkPrice(msg.mark_price);
+              if (msg.venue === "binance" || msg.venue === "bybit") {
+                setLiveMarkVenue(msg.venue);
+              }
             }
             if (typeof msg.last_price === "number" && msg.last_price > 0) {
               setLivePrice(msg.last_price);
@@ -92,5 +98,5 @@ export function useLiveAssetTicker(
     };
   }, [base, interval]);
 
-  return { liveCandle, livePrice, liveMarkPrice, tickerConnected };
+  return { liveCandle, livePrice, liveMarkPrice, liveMarkVenue, tickerConnected };
 }

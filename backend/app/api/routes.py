@@ -161,10 +161,12 @@ async def stream_live_asset_feed(
         # 1. Prefer native Binance Futures WebSocket unless currently in cooldown
         if time.time() >= _binance_ws_cooldown_until:
             if await stream_binance_asset_feed(
-                base, interval, on_message, stop_event, first_frame_timeout=1.5
+                base, interval, on_message, stop_event, first_frame_timeout=3.0
             ):
                 backoff = 1.0
                 continue
+            if stop_event.is_set():
+                break
             _binance_ws_cooldown_until = time.time() + 120.0
         if stop_event.is_set():
             break

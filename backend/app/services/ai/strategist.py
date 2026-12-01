@@ -266,7 +266,8 @@ async def _call_openai_compatible(
             {"role": "user", "content": json.dumps(context)},
         ],
     }
-    if mode in ("openai", "deepseek", "groq"):
+    lower_model = model.lower()
+    if mode in ("openai", "deepseek", "groq") and "reasoner" not in lower_model and "r1" not in lower_model:
         payload["response_format"] = {"type": "json_object"}
     last_err: str | None = None
     try:
@@ -299,8 +300,8 @@ async def _call_gemini(
     fallback: AiStrategistThesis,
 ) -> tuple[AiStrategistThesis | None, str | None]:
     models_to_try = [model]
-    if model != "gemini-3.8-flash":
-        models_to_try.append("gemini-3.8-flash")
+    if model != "gemini-2.5-flash":
+        models_to_try.append("gemini-2.5-flash")
 
     payload = {
         "contents": [

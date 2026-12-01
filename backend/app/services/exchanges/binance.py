@@ -395,6 +395,7 @@ def parse_binance_mark_ws(payload: dict, base: str, scale: float = 1.0) -> dict 
     index_raw = float(data.get("i") or 0.0)
     return {
         "type": "mark",
+        "venue": "binance",
         "base": base,
         "mark_price": mark_raw / eff_scale,
         "index_price": (index_raw / eff_scale) if index_raw > 0 else None,
@@ -407,7 +408,7 @@ async def stream_binance_asset_feed(
     interval: str,
     on_message: Callable[[dict], Awaitable[None]],
     stop_event: asyncio.Event,
-    first_frame_timeout: float = 2.0,
+    first_frame_timeout: float = 3.0,
 ) -> bool:
     """Stream real-time kline + mark price ticks from Binance WS; return False if silent/unavailable."""
     spec = get_spec(base)
@@ -416,7 +417,7 @@ async def stream_binance_asset_feed(
     got_any_frame = False
     try:
         async with websockets.connect(
-            url, open_timeout=2.0, close_timeout=0.2, ping_interval=20, ping_timeout=20
+            url, open_timeout=3.5, close_timeout=0.2, ping_interval=20, ping_timeout=20
         ) as ws:
             while not stop_event.is_set():
                 timeout = first_frame_timeout if not got_any_frame else 30.0

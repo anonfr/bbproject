@@ -427,6 +427,33 @@ def test_in_ui_byok_provider_override(monkeypatch):
     assert captured["api_key"] == "sk-user-ui-key"
     assert captured["model"] == "deepseek-reasoner"
 
+    # Non-forced repeated BYOK call with same config hits 60s cache; force=true bypasses it
+    call_count = 0
+
+    async def _counting_openai_compat(**kwargs):
+        nonlocal call_count
+        call_count += 1
+        res_thesis, err = await _fake_openai_compat(**kwargs)
+        res_thesis.headline = f"BYOK Cached Run #{call_count}"
+        return res_thesis, err
+
+    monkeypatch.setattr("app.services.ai.strategist._call_openai_compatible", _counting_openai_compat)
+    r_cached = client.post(
+        "/api/analyze/BTC?direction=SHORT_SQUEEZE&threshold=40",
+        json={"provider": "deepseek", "model": "deepseek-reasoner", "api_key": "sk-user-ui-key"},
+    )
+    assert r_cached.status_code == 200
+    assert r_cached.json()["headline"] == "DeepSeek UI Override Thesis"
+    assert call_count == 0
+
+    r_forced = client.post(
+        "/api/analyze/BTC?direction=SHORT_SQUEEZE&threshold=40&force=true",
+        json={"provider": "deepseek", "model": "deepseek-reasoner", "api_key": "sk-user-ui-key"},
+    )
+    assert r_forced.status_code == 200
+    assert r_forced.json()["headline"] == "BYOK Cached Run #1"
+    assert call_count == 1
+
 
 def test_parse_live_kline_and_mark_ws_scaling():
     from app.services.exchanges.binance import parse_binance_kline_ws, parse_binance_mark_ws
@@ -464,6 +491,7 @@ def test_parse_live_kline_and_mark_ws_scaling():
     mark = parse_binance_mark_ws(mark_payload, base="PEPE", scale=1000.0)
     assert mark is not None
     assert mark["type"] == "mark"
+    assert mark["venue"] == "binance"
     assert abs(mark["mark_price"] - 0.0000124) < 1e-12
     assert abs(mark["index_price"] - 0.00001235) < 1e-12
 
@@ -502,6 +530,7 @@ def test_parse_live_kline_and_mark_ws_scaling():
         scale=1000.0,
     )
     assert bb_tick is not None
+    assert bb_tick["venue"] == "bybit"
     assert abs(bb_tick["last_price"] - 0.00001235) < 1e-12
     assert abs(bb_tick["mark_price"] - 0.0000124) < 1e-12
 
