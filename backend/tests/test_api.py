@@ -812,3 +812,50 @@ def test_per_base_liquidation_retention_survives_global_buffer_eviction():
     assert all(e.base != "FIGHT" for e in agg.liq_buffer)
     assert len(agg._liq_by_base["FIGHT"]) == 1
     assert agg._liq_by_base["FIGHT"][0].id == "bb-fight-1"
+
+
+def test_okx_recent_liquidation_backfill_and_dedup(monkeypatch):
+    import asyncio
+    import httpx
+    from app.services.exchanges.aggregator import MarketAggregator
+
+    agg = MarketAggregator()
+    agg.discovered_bases = {"BTC"}
+    agg.okx._ct_multipliers = {"BTC-USDT-SWAP": 0.01}
+    agg.okx._ct_ts = 9e12
+
+    async def _mock_get(url: str, params=None):
+        req = httpx.Request("GET", url, params=params)
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "code": "0",
+                "data": [
+                    {
+                        "instId": "BTC-USDT-SWAP",
+                        "details": [
+                            {"bkPx": "60000", "sz": "10", "posSide": "short", "side": "buy", "ts": "1796168000000"},
+                            {"bkPx": "59500", "sz": "5", "posSide": "long", "side": "sell", "ts": "1796167900000"},
+                        ],
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(agg.okx.client, "get", _mock_get)
+    asyncio.run(agg._backfill_recent_liquidations(["BTC"], per_base=10))
+    # Running backfill again skips duplicate IDs cleanly
+    asyncio.run(agg._backfill_recent_liquidations(["BTC"], per_base=10))
+
+    assert len(agg.liq_buffer) == 2
+    assert agg.liq_buffer[0].side == "SHORT_LIQ"
+    assert abs(agg.liq_buffer[0].qty - 0.1) < 1e-9  # 10 * 0.01 ctVal
+    assert agg.liq_buffer[0].notional_usd == 6000.0
+    assert agg.liq_buffer[1].side == "LONG_LIQ"
+
+    # Dynamic Bybit subscription queue deduplicates bases
+    agg._queue_bybit_sub("FIGHT")
+    agg._queue_bybit_sub("FIGHT")
+    assert agg._bybit_liq_queue.qsize() == 1
+    assert agg._bybit_liq_queue.get_nowait() == "FIGHT"

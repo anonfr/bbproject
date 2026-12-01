@@ -170,6 +170,10 @@ class MarketAggregator:
         self.venue_map: dict[str, list[VenueSnapshot]] = {}
         self.liq_buffer: deque[LiveLiquidationEvent] = deque(maxlen=250)
         self._liq_by_base: dict[str, deque[LiveLiquidationEvent]] = {}
+        self._liq_seen_ids: set[str] = set()
+        self._bybit_liq_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=500)
+        self._bybit_sub_queued: set[str] = set(settings.universe)
+        self._liq_backfill_attempted: set[str] = set()
         self.ws_subscribers: set[asyncio.Queue] = set()
         self.last_refresh_ts: int = 0
         self.stop_event = asyncio.Event()
@@ -188,7 +192,12 @@ class MarketAggregator:
             asyncio.create_task(self._scanner_loop(), name="scanner-loop"),
             asyncio.create_task(stream_binance_liquidations(self._on_liquidation, self.stop_event), name="ws-binance"),
             asyncio.create_task(
-                stream_bybit_liquidations(settings.universe, self._on_liquidation, self.stop_event),
+                stream_bybit_liquidations(
+                    settings.universe,
+                    self._on_liquidation,
+                    self.stop_event,
+                    dynamic_queue=self._bybit_liq_queue,
+                ),
                 name="ws-bybit",
             ),
             asyncio.create_task(
@@ -197,9 +206,41 @@ class MarketAggregator:
             ),
         ]
 
+    def _queue_bybit_sub(self, base: str) -> None:
+        if base in self._bybit_sub_queued:
+            return
+        self._bybit_sub_queued.add(base)
+        try:
+            self._bybit_liq_queue.put_nowait(base)
+        except asyncio.QueueFull:
+            pass
+
+    async def _backfill_recent_liquidations(self, bases: list[str], per_base: int = 8) -> None:
+        results = await asyncio.gather(
+            *[self.okx.fetch_recent_liquidations(b, limit=per_base) for b in bases],
+            return_exceptions=True,
+        )
+        batch: list[LiveLiquidationEvent] = []
+        for res in results:
+            if isinstance(res, list):
+                batch.extend(res)
+        batch.sort(key=lambda e: e.timestamp_ms)
+        for evt in batch:
+            await self._on_liquidation(evt)
+
     async def _initial_warmup(self) -> None:
         try:
             await self.refresh_scanner()
+            # Subscribe Bybit WS to top ~140 liquid/gainer/squeeze contracts beyond the initial 24
+            top_by_vol = sorted(self.scanner_rows, key=lambda r: r.volume_24h_usd, reverse=True)[:100]
+            top_by_move = sorted(self.scanner_rows, key=lambda r: abs(r.price_change_24h_pct), reverse=True)[:40]
+            for r in (*top_by_vol, *top_by_move):
+                self._queue_bybit_sub(r.base)
+            # Immediately backfill recent OKX liquidations so the Live Tape is never empty on launch
+            await self._backfill_recent_liquidations(
+                ["BTC", "ETH", "SOL", "XRP", "DOGE", "SUI", "PEPE", "BNB", "AVAX", "LINK"],
+                per_base=6,
+            )
             await self._broadcast_scanner()
         except Exception as exc:
             logger.warning("Initial scanner warmup error: %s", exc)
@@ -228,6 +269,11 @@ class MarketAggregator:
     async def _on_liquidation(self, evt: LiveLiquidationEvent) -> None:
         if self.discovered_bases and evt.base not in self.discovered_bases:
             return
+        if evt.id in self._liq_seen_ids:
+            return
+        self._liq_seen_ids.add(evt.id)
+        if len(self._liq_seen_ids) > 2000:
+            self._liq_seen_ids.clear()
         self.liq_buffer.appendleft(evt)
         per_coin = self._liq_by_base.get(evt.base)
         if per_coin is None:
@@ -248,6 +294,7 @@ class MarketAggregator:
         payload = {
             "type": "scanner",
             "data": [r.model_dump() for r in self.scanner_rows],
+            "liquidations": [e.model_dump() for e in list(self.liq_buffer)[:50]],
             "updated_at": self.last_refresh_ts,
         }
         for q in list(self.ws_subscribers):
@@ -505,6 +552,8 @@ class MarketAggregator:
         if not b:
             raise ValueError("Empty symbol")
 
+        self._queue_bybit_sub(b)
+
         # Ensure dynamic registry is populated if an unlisted/scaled ticker is requested early
         if b not in SPECIAL_SPECS and b not in DYNAMIC_SPECS:
             await self.binance.fetch_active_usdt_perps()
@@ -631,6 +680,14 @@ class MarketAggregator:
         else:
             bias = "NEUTRAL"
 
+        if (
+            not self._liq_by_base.get(b)
+            and b not in self._liq_backfill_attempted
+            and any(v.venue == "okx" for v in venues)
+        ):
+            self._liq_backfill_attempted.add(b)
+            await self._backfill_recent_liquidations([b], per_base=12)
+
         recent_liqs = list(self._liq_by_base.get(b) or [e for e in self.liq_buffer if e.base == b])[:40]
         swept_summary = estimate_recent_swept_liquidations(
             candles, price, total_oi, chart_oi_hist, interval=interval, recent_bars=8
@@ -668,6 +725,8 @@ class MarketAggregator:
         b = base.upper().replace("USDT", "").replace("-SWAP", "").strip("/")
         if not b:
             raise ValueError("Empty symbol")
+
+        self._queue_bybit_sub(b)
 
         if b not in SPECIAL_SPECS and b not in DYNAMIC_SPECS:
             await self.binance.fetch_active_usdt_perps()

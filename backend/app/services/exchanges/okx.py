@@ -18,9 +18,55 @@ from app.services.exchanges.symbols import base_from_venue_symbol, get_spec
 logger = logging.getLogger(__name__)
 
 OKX_API = "https://www.okx.com"
-OKX_WS = "wss://ws.okx.com:8443/ws/v5/public"
+OKX_WS = "wss://ws.okx.com/ws/v5/public"
 
 _liq_seq = itertools.count(1)
+
+
+def parse_okx_liq_block(
+    block: dict,
+    ct_mult: float,
+    base: str,
+    *,
+    deterministic_id: bool = False,
+) -> list[LiveLiquidationEvent]:
+    """Parse an OKX SWAP liquidation-orders block (shared by WS and REST backfill)."""
+    inst_id = block.get("instId", "")
+    if ct_mult <= 0:
+        return []
+    events: list[LiveLiquidationEvent] = []
+    for d in block.get("details", []):
+        px = float(d.get("bkPx") or 0)
+        sz = float(d.get("sz") or 0)
+        pos_side = d.get("posSide", "")
+        side_raw = d.get("side", "")
+        is_short = pos_side == "short" or (pos_side == "net" and side_raw == "buy")
+        liq_side = "SHORT_LIQ" if is_short else "LONG_LIQ"
+        ts = int(d.get("ts") or 0)
+        qty_base = sz * ct_mult
+        notional = px * qty_base
+        if notional <= 0:
+            continue
+        evt_id = (
+            f"okx-{inst_id}-{ts}-{sz}-{pos_side}-{side_raw}"
+            if deterministic_id
+            else f"okx-{inst_id}-{ts}-{next(_liq_seq)}"
+        )
+        events.append(
+            LiveLiquidationEvent(
+                id=evt_id,
+                venue="okx",
+                symbol=inst_id,
+                base=base,
+                side=liq_side,
+                price=px,
+                qty=qty_base,
+                notional_usd=round(notional, 2),
+                timestamp_ms=ts,
+                is_whale=notional >= 100_000.0,
+            )
+        )
+    return events
 
 
 def normalize_okx_funding_8h_pct(item: dict) -> float:
@@ -163,6 +209,30 @@ class OkxSwapClient:
         results = await asyncio.gather(*[_get_funding(b) for b in bases])
         return {b: round(f, 5) for b, f in results if f is not None}
 
+    async def fetch_recent_liquidations(self, base: str, limit: int = 12) -> list[LiveLiquidationEvent]:
+        """Backfill recent filled SWAP liquidation orders from OKX REST for immediate tape coverage."""
+        spec = get_spec(base)
+        inst_family = spec.okx.removesuffix("-SWAP")
+        ct_multipliers = await self.fetch_contract_multipliers()
+        ct_mult = ct_multipliers.get(spec.okx)
+        if ct_mult is None or ct_mult <= 0:
+            return []
+        try:
+            r = await self.client.get(
+                f"{OKX_API}/api/v5/public/liquidation-orders",
+                params={"instType": "SWAP", "state": "filled", "instFamily": inst_family, "limit": min(limit, 50)},
+            )
+            if r.status_code != 200 or r.json().get("code") != "0":
+                return []
+            events: list[LiveLiquidationEvent] = []
+            for block in r.json().get("data", []):
+                blk = {"instId": block.get("instId") or spec.okx, "details": block.get("details", [])}
+                events.extend(parse_okx_liq_block(blk, ct_mult, base, deterministic_id=True))
+            events.sort(key=lambda e: e.timestamp_ms, reverse=True)
+            return events[:limit]
+        except Exception:
+            return []
+
 
 async def stream_okx_liquidations(
     on_event: Callable[[LiveLiquidationEvent], Awaitable[None]],
@@ -211,30 +281,7 @@ async def stream_okx_liquidations(
                         base = base_from_venue_symbol(inst_id)
                         if not base:
                             continue
-                        for d in block.get("details", []):
-                            px = float(d.get("bkPx") or 0)
-                            sz = float(d.get("sz") or 0)
-                            pos_side = d.get("posSide", "")
-                            side_raw = d.get("side", "")
-                            is_short = pos_side == "short" or (pos_side == "net" and side_raw == "buy")
-                            liq_side = "SHORT_LIQ" if is_short else "LONG_LIQ"
-                            ts = int(d.get("ts") or 0)
-                            qty_base = sz * ct_mult
-                            notional = px * qty_base
-                            if notional <= 0:
-                                continue
-                            evt = LiveLiquidationEvent(
-                                id=f"okx-{inst_id}-{ts}-{next(_liq_seq)}",
-                                venue="okx",
-                                symbol=inst_id,
-                                base=base,
-                                side=liq_side,
-                                price=px,
-                                qty=qty_base,
-                                notional_usd=round(notional, 2),
-                                timestamp_ms=ts,
-                                is_whale=notional >= 100_000.0,
-                            )
+                        for evt in parse_okx_liq_block(block, ct_mult, base):
                             await on_event(evt)
         except Exception as exc:
             if stop_event.is_set():

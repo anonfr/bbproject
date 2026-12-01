@@ -337,25 +337,51 @@ async def stream_bybit_liquidations(
     bases: list[str],
     on_event: Callable[[LiveLiquidationEvent], Awaitable[None]],
     stop_event: asyncio.Event,
+    dynamic_queue: asyncio.Queue[str] | None = None,
 ) -> None:
-    """Subscribe to Bybit allLiquidation.<symbol> channels with application heartbeat."""
-    args = [f"allLiquidation.{get_spec(b).bybit}" for b in bases]
+    """Subscribe to Bybit allLiquidation.<symbol> channels (initial + dynamically queued bases)."""
+    subscribed_args: list[str] = [f"allLiquidation.{get_spec(b).bybit}" for b in bases]
+    subscribed_set: set[str] = set(subscribed_args)
     backoff = 1.0
     while not stop_event.is_set():
         hb_task: asyncio.Task | None = None
+        sub_task: asyncio.Task | None = None
         try:
             async with websockets.connect(BYBIT_WS, ping_interval=None) as ws:
                 backoff = 1.0
-                for i in range(0, len(args), 10):
-                    await ws.send(json.dumps({"op": "subscribe", "args": args[i : i + 10]}))
-                logger.info("Connected to Bybit allLiquidation WebSocket (%d symbols)", len(args))
+                for i in range(0, len(subscribed_args), 10):
+                    await ws.send(json.dumps({"op": "subscribe", "args": subscribed_args[i : i + 10]}))
+                logger.info("Connected to Bybit allLiquidation WebSocket (%d symbols)", len(subscribed_args))
 
                 async def _heartbeat() -> None:
                     while not stop_event.is_set():
                         await asyncio.sleep(20.0)
                         await ws.send(json.dumps({"op": "ping"}))
 
+                async def _watch_dynamic_subs() -> None:
+                    if dynamic_queue is None:
+                        return
+                    while not stop_event.is_set():
+                        first = await dynamic_queue.get()
+                        pending: list[str] = [first]
+                        while len(pending) < 50:
+                            try:
+                                pending.append(dynamic_queue.get_nowait())
+                            except asyncio.QueueEmpty:
+                                break
+                        new_topics: list[str] = []
+                        for b in pending:
+                            topic = f"allLiquidation.{get_spec(b).bybit}"
+                            if topic not in subscribed_set:
+                                subscribed_set.add(topic)
+                                subscribed_args.append(topic)
+                                new_topics.append(topic)
+                        for i in range(0, len(new_topics), 10):
+                            await ws.send(json.dumps({"op": "subscribe", "args": new_topics[i : i + 10]}))
+
                 hb_task = asyncio.create_task(_heartbeat())
+                if dynamic_queue is not None:
+                    sub_task = asyncio.create_task(_watch_dynamic_subs())
                 while not stop_event.is_set():
                     raw = await asyncio.wait_for(ws.recv(), timeout=60.0)
                     msg = json.loads(raw)
@@ -398,6 +424,8 @@ async def stream_bybit_liquidations(
         finally:
             if hb_task:
                 hb_task.cancel()
+            if sub_task:
+                sub_task.cancel()
 
 
 async def stream_bybit_asset_feed(

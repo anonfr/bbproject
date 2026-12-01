@@ -77,9 +77,16 @@ export function useLiveStream(): UseLiveStreamResult {
             if (msg.updated_at) setLastUpdated(msg.updated_at);
           } else if (msg.type === "scanner" && Array.isArray(msg.data)) {
             setScanner(msg.data);
+            if (Array.isArray(msg.liquidations) && msg.liquidations.length > 0) {
+              setLiquidations((prev) => (prev.length === 0 ? msg.liquidations : prev));
+            }
             if (msg.updated_at) setLastUpdated(msg.updated_at);
           } else if (msg.type === "liquidation" && msg.data) {
-            setLiquidations((prev) => [msg.data as LiveLiquidationEvent, ...prev].slice(0, 120));
+            setLiquidations((prev) => {
+              const incoming = msg.data as LiveLiquidationEvent;
+              if (prev.some((e) => e.id === incoming.id)) return prev;
+              return [incoming, ...prev].slice(0, 120);
+            });
           }
         } catch {
           // ignore parse error
