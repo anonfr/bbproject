@@ -1,4 +1,4 @@
-"""Multi-venue derivatives aggregator, WebSocket liquidation hub, and cached deep-dive engine."""
+"""Multi-venue derivatives aggregator, two-tier full-market scanner, and WS liquidation hub."""
 
 from __future__ import annotations
 
@@ -8,11 +8,13 @@ import time
 from collections import deque
 
 import httpx
+import numpy as np
 
 from app.config import settings
 from app.models.schemas import (
     AiStrategistThesis,
     AssetDetailResponse,
+    DerivativesRegime,
     EventBacktestResult,
     LiveLiquidationEvent,
     ScannerRow,
@@ -23,13 +25,82 @@ from app.services.exchanges.binance import BinanceFuturesClient, stream_binance_
 from app.services.exchanges.bybit import BybitLinearClient, stream_bybit_liquidations
 from app.services.exchanges.hyperliquid import HyperliquidClient
 from app.services.exchanges.okx import OkxSwapClient, stream_okx_liquidations
-from app.services.exchanges.symbols import get_spec
+from app.services.exchanges.symbols import DYNAMIC_SPECS, SPECIAL_SPECS, get_spec
 from app.services.quant.backtester import run_squeeze_event_backtest
 from app.services.quant.features import extract_quant_features, summarize_orderbook
 from app.services.quant.liquidation import estimate_liquidation_clusters
 from app.services.quant.scorer import compute_squeeze_scores
 
 logger = logging.getLogger(__name__)
+
+
+def _tier1_fast_score(venues: list[VenueSnapshot], base: str, now_ts: int) -> ScannerRow:
+    """Compute a rate-limit-free Tier-1 squeeze estimate from batch venue snapshots."""
+    total_oi = sum(v.open_interest_usd for v in venues)
+    total_vol = sum(v.volume_24h_usd for v in venues)
+    bn_v = next((v for v in venues if v.venue == "binance"), None)
+    price = bn_v.mark_price if bn_v else venues[0].mark_price
+    p_24h = (bn_v.price_change_24h_pct or 0.0) if bn_v else 0.0
+
+    valid_f = [v for v in venues if v.funding_rate_8h_pct is not None]
+    f_oi = sum(v.open_interest_usd for v in valid_f)
+    if valid_f and f_oi > 0:
+        w_fund = sum((v.funding_rate_8h_pct or 0.0) * v.open_interest_usd for v in valid_f) / f_oi
+    elif valid_f:
+        w_fund = float(np.mean([v.funding_rate_8h_pct or 0.0 for v in valid_f]))
+    else:
+        w_fund = 0.0
+
+    f_vals = [v.funding_rate_8h_pct for v in valid_f if v.funding_rate_8h_pct is not None]
+    disp_bps = (max(f_vals) - min(f_vals)) * 100.0 if len(f_vals) >= 2 else 0.0
+    avg_basis = (sum(v.basis_bps * v.open_interest_usd for v in venues) / total_oi) if total_oi > 0 else venues[0].basis_bps
+
+    # Fast Tier-1 crowding + basis + dispersion heuristic (0..65 scale until deep-scored)
+    disp_pts = float(np.clip(disp_bps / 3.0 * 8.0, 0.0, 8.0))
+    neg_basis_pts = float(np.clip(max(0.0, -avg_basis) / 15.0 * 10.0, 0.0, 10.0))
+    pos_basis_pts = float(np.clip(max(0.0, avg_basis) / 15.0 * 10.0, 0.0, 10.0))
+
+    short_score = round(float(np.clip(max(0.0, -w_fund) / 0.04 * 42.0 + disp_pts + neg_basis_pts, 0.0, 68.0)), 1)
+    long_score = round(float(np.clip(max(0.0, w_fund - 0.008) / 0.045 * 42.0 + disp_pts + pos_basis_pts, 0.0, 68.0)), 1)
+
+    if w_fund <= -0.012:
+        regime = DerivativesRegime.TRAPPED_SHORTS
+    elif w_fund >= 0.022:
+        regime = DerivativesRegime.CROWDED_LONGS
+    elif p_24h >= 4.0:
+        regime = DerivativesRegime.ORGANIC_UPTREND
+    elif p_24h <= -4.0:
+        regime = DerivativesRegime.ORGANIC_DOWNTREND
+    else:
+        regime = DerivativesRegime.BALANCED_CHOP
+
+    if short_score >= long_score + 6.0 and short_score >= 28.0:
+        bias = "SHORT_SQUEEZE"
+    elif long_score >= short_score + 6.0 and long_score >= 28.0:
+        bias = "LONG_SQUEEZE"
+    else:
+        bias = "NEUTRAL"
+
+    return ScannerRow(
+        base=base,
+        symbol=get_spec(base).binance,
+        price=price,
+        price_change_24h_pct=round(p_24h, 2),
+        volume_24h_usd=round(total_vol, 0),
+        oi_total_usd=round(total_oi, 0),
+        oi_change_4h_pct=0.0,
+        weighted_funding_8h_pct=round(w_fund, 5),
+        funding_zscore=0.0,
+        short_squeeze_score=short_score,
+        long_squeeze_score=long_score,
+        dominant_bias=bias,
+        regime=regime,
+        nearest_magnet_pct=None,
+        nearest_magnet_usd=0.0,
+        venues_online=len(venues),
+        is_deep_scored=False,
+        updated_at=now_ts,
+    )
 
 
 class MarketAggregator:
@@ -43,6 +114,7 @@ class MarketAggregator:
         self.okx = OkxSwapClient(self.http_client)
         self.hyperliquid = HyperliquidClient(self.http_client)
 
+        self.discovered_bases: set[str] = set(settings.universe)
         self.scanner_rows: list[ScannerRow] = []
         self.venue_map: dict[str, list[VenueSnapshot]] = {}
         self.liq_buffer: deque[LiveLiquidationEvent] = deque(maxlen=250)
@@ -52,15 +124,13 @@ class MarketAggregator:
         self._bg_tasks: list[asyncio.Task] = []
         self._refresh_lock = asyncio.Lock()
 
-        # Tiered TTL caches to stay well inside exchange rate limits
         self._asset_cache: dict[str, tuple[float, AssetDetailResponse]] = {}
         self._backtest_cache: dict[tuple[str, str, float, int], tuple[float, EventBacktestResult]] = {}
         self._ai_cache: dict[tuple[str, str, float], tuple[float, AiStrategistThesis]] = {}
-        self._funding_cache: dict[str, tuple[float, list[dict]]] = {}  # 10 min TTL
-        self._ls_cache: dict[str, tuple[float, dict]] = {}  # 3 min TTL
+        self._funding_cache: dict[str, tuple[float, list[dict]]] = {}
+        self._ls_cache: dict[str, tuple[float, dict]] = {}
 
     async def start(self) -> None:
-        # Start WebSockets and initial scanner warmup in background so HTTP binds immediately
         self._bg_tasks = [
             asyncio.create_task(self._initial_warmup(), name="initial-warmup"),
             asyncio.create_task(self._scanner_loop(), name="scanner-loop"),
@@ -99,7 +169,7 @@ class MarketAggregator:
             pass
 
     async def _on_liquidation(self, evt: LiveLiquidationEvent) -> None:
-        if evt.base not in settings.universe:
+        if self.discovered_bases and evt.base not in self.discovered_bases:
             return
         self.liq_buffer.appendleft(evt)
         payload = {"type": "liquidation", "data": evt.model_dump()}
@@ -191,12 +261,16 @@ class MarketAggregator:
 
     async def refresh_scanner(self) -> list[ScannerRow]:
         async with self._refresh_lock:
-            bases = settings.universe
+            discovered = await self.binance.fetch_active_usdt_perps()
+            all_bases = list(dict.fromkeys([*settings.universe, *discovered]))
+            self.discovered_bases = set(all_bases)
+
+            # Tier 1: Batch snapshots across ALL discovered contracts with zero per-symbol loops
             bn_res, bb_res, okx_res, hl_res = await asyncio.gather(
-                self.binance.fetch_all_market_snapshots(bases),
-                self.bybit.fetch_all_market_snapshots(bases),
-                self.okx.fetch_all_market_snapshots(bases),
-                self.hyperliquid.fetch_all_market_snapshots(bases),
+                self.binance.fetch_all_market_snapshots(all_bases, deep_bases=set()),
+                self.bybit.fetch_all_market_snapshots(all_bases),
+                self.okx.fetch_all_market_snapshots(all_bases, funding_bases=set()),
+                self.hyperliquid.fetch_all_market_snapshots(all_bases),
                 return_exceptions=True,
             )
 
@@ -205,17 +279,49 @@ class MarketAggregator:
             okx = okx_res if isinstance(okx_res, dict) else {}
             hl = hl_res if isinstance(hl_res, dict) else {}
 
+            tier1_venues: dict[str, list[VenueSnapshot]] = {}
+            tier1_rank_scores: list[tuple[str, float]] = []
+            for base in all_bases:
+                v_list = [src[base] for src in (bn, bb, okx, hl) if base in src]
+                if not v_list:
+                    continue
+                tier1_venues[base] = v_list
+                self.venue_map[base] = v_list
+
+                total_vol = sum(v.volume_24h_usd for v in v_list)
+                max_abs_f = max((abs(v.funding_rate_8h_pct or 0.0) for v in v_list), default=0.0)
+                # Rank Tier-2 candidates by log10(volume) + extreme funding boost
+                vol_rank = float(np.log10(max(total_vol, 1.0)))
+                fund_boost = float(np.clip(max_abs_f / 0.02, 0.0, 2.5))
+                tier1_rank_scores.append((base, vol_rank + fund_boost))
+
+            # Pick top 25 Tier-2 deep symbols: always BTC + ETH + top 23 by volume & extreme |funding|
+            tier1_rank_scores.sort(key=lambda x: x[1], reverse=True)
+            deep_list: list[str] = [b for b in ("BTC", "ETH") if b in tier1_venues]
+            for b, _ in tier1_rank_scores:
+                if b not in deep_list:
+                    deep_list.append(b)
+                if len(deep_list) >= 25:
+                    break
+            deep_set = set(deep_list)
+
+            # Fetch live Binance OI contracts + throttled OKX funding strictly for Tier-2 (25 symbols)
+            bn_oi_map, okx_fund_map = await asyncio.gather(
+                self.binance.fetch_open_interest_map(deep_list),
+                self.okx.fetch_funding_map(deep_list),
+            )
+            for b in deep_list:
+                for v in tier1_venues.get(b, []):
+                    if v.venue == "binance" and b in bn_oi_map:
+                        spec = get_spec(b)
+                        v.open_interest_usd = bn_oi_map[b] * (v.mark_price * spec.binance_scale)
+                    elif v.venue == "okx" and b in okx_fund_map:
+                        v.funding_rate_8h_pct = okx_fund_map[b]
+
             sem = asyncio.Semaphore(8)
 
-            async def _score_base(base: str) -> ScannerRow | None:
-                venues: list[VenueSnapshot] = []
-                for source in (bn, bb, okx, hl):
-                    if base in source:
-                        venues.append(source[base])
-                if not venues:
-                    return None
-
-                self.venue_map[base] = venues
+            async def _deep_score(base: str) -> ScannerRow:
+                venues = tier1_venues[base]
                 async with sem:
                     c_res, oi_res, f_res, ls_res, ob_res = await asyncio.gather(
                         self._fetch_klines_with_fallback(base, interval="15m", limit=240),
@@ -234,10 +340,7 @@ class MarketAggregator:
 
                 price = candles[-1].close if candles else venues[0].mark_price
                 total_oi = sum(v.open_interest_usd for v in venues)
-                # Standardized 15m scoring cluster config (matches get_asset_detail invariant)
-                clusters = estimate_liquidation_clusters(
-                    candles, price, total_oi, oi_hist, interval="15m"
-                )
+                clusters = estimate_liquidation_clusters(candles, price, total_oi, oi_hist, interval="15m")
                 ob_summary = summarize_orderbook(orderbook_raw, price)
                 features = extract_quant_features(venues, candles, oi_hist, fund_hist, ls_ratios, clusters)
                 short_score, long_score, _, _ = compute_squeeze_scores(features, ob_summary)
@@ -260,6 +363,7 @@ class MarketAggregator:
                     symbol=get_spec(base).binance,
                     price=price,
                     price_change_24h_pct=features.price_change_24h_pct,
+                    volume_24h_usd=round(sum(v.volume_24h_usd for v in venues), 0),
                     oi_total_usd=features.oi_total_usd,
                     oi_change_4h_pct=features.oi_change_4h_pct,
                     weighted_funding_8h_pct=features.weighted_funding_8h_pct,
@@ -271,20 +375,35 @@ class MarketAggregator:
                     nearest_magnet_pct=mag_pct,
                     nearest_magnet_usd=mag_usd,
                     venues_online=len(venues),
+                    is_deep_scored=True,
                     updated_at=int(time.time()),
                 )
 
-            rows_raw = await asyncio.gather(*[_score_base(b) for b in bases])
-            rows = [r for r in rows_raw if r is not None]
-            rows.sort(key=lambda r: max(r.short_squeeze_score, r.long_squeeze_score), reverse=True)
+            deep_rows = await asyncio.gather(*[_deep_score(b) for b in deep_list])
+            now_ts = int(time.time())
+            tier1_rows = [
+                _tier1_fast_score(venues, base, now_ts)
+                for base, venues in tier1_venues.items()
+                if base not in deep_set
+            ]
+
+            rows = [*deep_rows, *tier1_rows]
+            rows.sort(
+                key=lambda r: (r.is_deep_scored, max(r.short_squeeze_score, r.long_squeeze_score), r.volume_24h_usd),
+                reverse=True,
+            )
             self.scanner_rows = rows
-            self.last_refresh_ts = int(time.time())
+            self.last_refresh_ts = now_ts
             return rows
 
     async def get_asset_detail(self, base: str, interval: str = "15m") -> AssetDetailResponse:
         b = base.upper().replace("USDT", "").replace("-SWAP", "").strip("/")
         if not b:
             raise ValueError("Empty symbol")
+
+        # Ensure dynamic registry is populated if an unlisted/scaled ticker is requested early
+        if b not in SPECIAL_SPECS and b not in DYNAMIC_SPECS:
+            await self.binance.fetch_active_usdt_perps()
 
         now = time.time()
         cache_key = f"{b}:{interval}"
@@ -296,9 +415,9 @@ class MarketAggregator:
         venues = self.venue_map.get(b, [])
         if not venues:
             bn, bb, okx, hl = await asyncio.gather(
-                self.binance.fetch_all_market_snapshots([b]),
+                self.binance.fetch_all_market_snapshots([b], deep_bases={b}),
                 self.bybit.fetch_all_market_snapshots([b]),
-                self.okx.fetch_all_market_snapshots([b]),
+                self.okx.fetch_all_market_snapshots([b], funding_bases={b}),
                 self.hyperliquid.fetch_all_market_snapshots([b]),
                 return_exceptions=True,
             )
@@ -348,11 +467,9 @@ class MarketAggregator:
         price = feat_candles[-1].close if feat_candles else (venues[0].mark_price if venues else 0.0)
         total_oi = sum(v.open_interest_usd for v in venues) or (oi_hist[-1]["oi_usd"] if oi_hist else 1.0)
 
-        # Timeframe-adaptive clusters for Chart & Ladder display
         display_clusters = estimate_liquidation_clusters(
             candles, price, total_oi, chart_oi_hist, interval=interval
         )
-        # Standardized 15m clusters (240 candles + 96 OI bars) for invariant Squeeze Score across timeframes
         scoring_clusters = estimate_liquidation_clusters(
             feat_candles, price, total_oi, oi_hist, interval="15m"
         )
@@ -400,6 +517,9 @@ class MarketAggregator:
         b = base.upper().replace("USDT", "").replace("-SWAP", "").strip("/")
         if not b:
             raise ValueError("Empty symbol")
+
+        if b not in SPECIAL_SPECS and b not in DYNAMIC_SPECS:
+            await self.binance.fetch_active_usdt_perps()
 
         eff_days = min(20, max(7, lookback_days))
         key = (b, direction, score_threshold, eff_days)

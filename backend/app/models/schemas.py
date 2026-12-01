@@ -25,6 +25,7 @@ class VenueSnapshot(BaseModel):
     volume_24h_usd: float
     basis_bps: float  # (mark - index) / index * 10000
     long_short_ratio: float | None = None
+    price_change_24h_pct: float | None = None
 
 
 class CandleBar(BaseModel):
@@ -100,6 +101,7 @@ class ScannerRow(BaseModel):
     symbol: str
     price: float
     price_change_24h_pct: float
+    volume_24h_usd: float = 0.0
     oi_total_usd: float
     oi_change_4h_pct: float
     weighted_funding_8h_pct: float
@@ -111,6 +113,7 @@ class ScannerRow(BaseModel):
     nearest_magnet_pct: float | None = None
     nearest_magnet_usd: float = 0.0
     venues_online: int
+    is_deep_scored: bool = False
     updated_at: int
 
 

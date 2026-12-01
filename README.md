@@ -46,11 +46,19 @@
 ┌─────────────────────────────────────────────────────────────────────────┐
 │          React + TypeScript + Tailwind + TradingView Charts UI          │
 │  • Light-first Terminal with Live Dark Mode Toggle                      │
-│  • 24-Perp Live Squeeze Radar + On-Demand Any-Perp Lookup               │
+│  • Full Binance USDT-M Scanner (Pinned BTC/ETH, Vol Rank, Top-25 Deep)  │
 │  • 1000-Bar Chart (15m/1h/4h/1d) + NMS-Spaced Liq Magnet Overlays       │
 │  • Liquidation Ladder, Causal 20d Backtester & Live Multi-Venue Tape    │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+---
+
+## Two-Tier Full-Market Scanner (400+ Perpetuals, Zero Rate-Limit Bans)
+
+1. **Dynamic Discovery (`/fapi/v1/exchangeInfo`, cached 1h):** Automatically discovers all active `TRADING` Binance USDT-M `PERPETUAL` contracts and dynamically normalizes `1000*` / `1000000*` contracts (e.g., `1000SATSUSDT`, `1000RATSUSDT`, `1000PEPEUSDT`).
+2. **Tier 1 (Batch All 400+ Contracts):** Aggregates batch 24h tickers, funding rates, mark-index basis, and Bybit/OKX/Hyperliquid OI across the entire market in a handful of batch requests to compute `volume_24h_usd` and fast Tier-1 crowding scores.
+3. **Tier 2 (Top 25 Deep Microstructure):** Automatically selects `BTC`, `ETH`, and the top 23 coins by 24h USD volume + extreme `|funding|` for full 6-factor scoring (klines, 15m OI history, cached funding/L-S ratios, L2 orderbook depth, and liquidation clusters). Clicking **any** of the 400+ markets runs deep microstructure + backtesting + AI analysis on demand.
 
 ---
 
@@ -134,7 +142,7 @@ cd frontend && npm run build
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Service health, tracked asset count, buffered live liquidations |
-| `GET` | `/api/scanner` | Ranked 24-coin multi-venue squeeze radar (`?refresh=true` forces immediate poll) |
+| `GET` | `/api/scanner` | Two-tier multi-venue squeeze radar across all active USDT-M perps (`?refresh=true` forces poll) |
 | `GET` | `/api/asset/{base}` | Deep microstructure snapshot, timeframe-adaptive clusters, L2 orderbook walls, 1000-bar candles (`?interval=15m\|1h\|4h\|1d`) |
 | `GET` | `/api/backtest/{base}` | Causal 20-day event study (`?direction=SHORT_SQUEEZE\|LONG_SQUEEZE&threshold=40&lookback_days=20`) |
 | `POST` | `/api/analyze/{base}` | Synthesize structured AI Microstructure Trade Thesis (`?direction=...&threshold=40`) |

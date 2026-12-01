@@ -50,7 +50,11 @@ class OkxSwapClient:
             logger.warning("OKX contract multipliers fetch failed: %s", exc)
         return self._ct_multipliers
 
-    async def fetch_all_market_snapshots(self, bases: list[str]) -> dict[str, VenueSnapshot]:
+    async def fetch_all_market_snapshots(
+        self,
+        bases: list[str],
+        funding_bases: set[str] | None = None,
+    ) -> dict[str, VenueSnapshot]:
         t_req = self.client.get(f"{OKX_API}/api/v5/market/tickers", params={"instType": "SWAP"})
         oi_req = self.client.get(f"{OKX_API}/api/v5/public/open-interest", params={"instType": "SWAP"})
         mp_req = self.client.get(f"{OKX_API}/api/v5/public/mark-price", params={"instType": "SWAP"})
@@ -73,7 +77,9 @@ class OkxSwapClient:
         if isinstance(idx_res, httpx.Response) and idx_res.status_code == 200:
             indices = {x["instId"]: float(x.get("idxPx") or 0) for x in idx_res.json().get("data", [])}
 
-        # Throttle funding-rate calls inside Semaphore(6) + 0.15s delay to stay below OKX 20 req / 2s limit
+        # Only fetch per-symbol /funding-rate for Tier-2 funding_bases (<= 25) to avoid OKX 20 req / 2s cap
+        target_funding = list(funding_bases) if funding_bases is not None else (bases if len(bases) <= 30 else bases[:25])
+
         async def _get_funding(base: str) -> tuple[str, float | None]:
             spec = get_spec(base)
             if spec.okx not in tickers:
@@ -94,7 +100,7 @@ class OkxSwapClient:
                     await asyncio.sleep(0.15)
             return base, None
 
-        funding_results = await asyncio.gather(*[_get_funding(b) for b in bases])
+        funding_results = await asyncio.gather(*[_get_funding(b) for b in target_funding])
         funding_map = dict(funding_results)
 
         out: dict[str, VenueSnapshot] = {}
@@ -128,6 +134,29 @@ class OkxSwapClient:
                 basis_bps=round(basis_bps, 2),
             )
         return out
+
+    async def fetch_funding_map(self, bases: list[str]) -> dict[str, float]:
+        """Fetch throttled OKX funding rates for a bounded list of Tier-2 symbols."""
+        async def _get_funding(base: str) -> tuple[str, float | None]:
+            spec = get_spec(base)
+            async with self._sem:
+                try:
+                    r = await self.client.get(
+                        f"{OKX_API}/api/v5/public/funding-rate",
+                        params={"instId": spec.okx},
+                    )
+                    if r.status_code == 200:
+                        data = r.json().get("data", [])
+                        if data:
+                            return base, float(data[0].get("fundingRate") or 0) * 100.0
+                except Exception:
+                    pass
+                finally:
+                    await asyncio.sleep(0.15)
+            return base, None
+
+        results = await asyncio.gather(*[_get_funding(b) for b in bases])
+        return {b: round(f, 5) for b, f in results if f is not None}
 
 
 async def stream_okx_liquidations(

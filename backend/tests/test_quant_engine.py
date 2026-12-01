@@ -209,3 +209,59 @@ def test_neutral_ai_playbook_has_no_broken_neutral_side_copy():
     joined = " ".join(thesis.execution_playbook).lower()
     assert "neutral side" not in joined
     assert "stand aside" in joined
+
+
+def test_dynamic_scaled_symbol_registration_and_tier1_volume():
+    from app.services.exchanges.aggregator import _tier1_fast_score
+    from app.services.exchanges.symbols import base_from_venue_symbol, get_spec, register_binance_symbol
+
+    b1 = register_binance_symbol("1000SATSUSDT")
+    assert b1 == "SATS"
+    spec1 = get_spec("SATS")
+    assert spec1.binance == "1000SATSUSDT"
+    assert spec1.binance_scale == 1000.0
+    assert base_from_venue_symbol("1000SATSUSDT") == "SATS"
+
+    b2 = register_binance_symbol("1000000MOGUSDT")
+    assert b2 == "MOG"
+    spec2 = get_spec("MOG")
+    assert spec2.binance == "1000000MOGUSDT"
+    assert spec2.binance_scale == 1_000_000.0
+    assert base_from_venue_symbol("1000000MOGUSDT") == "MOG"
+
+    row_a = _tier1_fast_score(
+        [
+            VenueSnapshot(
+                venue="binance",
+                symbol="1000SATSUSDT",
+                mark_price=0.00025,
+                index_price=0.00025,
+                funding_rate_8h_pct=-0.02,
+                open_interest_usd=10_000_000,
+                volume_24h_usd=85_000_000,
+                basis_bps=-4.0,
+            )
+        ],
+        "SATS",
+        1796000000,
+    )
+    row_b = _tier1_fast_score(
+        [
+            VenueSnapshot(
+                venue="binance",
+                symbol="BTCUSDT",
+                mark_price=60000.0,
+                index_price=60000.0,
+                funding_rate_8h_pct=0.01,
+                open_interest_usd=5_000_000_000,
+                volume_24h_usd=12_000_000_000,
+                basis_bps=1.0,
+            )
+        ],
+        "BTC",
+        1796000000,
+    )
+    assert row_a.is_deep_scored is False
+    assert row_a.volume_24h_usd == 85_000_000
+    ranked_by_vol = sorted([row_a, row_b], key=lambda r: r.volume_24h_usd, reverse=True)
+    assert [r.base for r in ranked_by_vol] == ["BTC", "SATS"]

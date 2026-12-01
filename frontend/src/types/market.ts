@@ -92,6 +92,7 @@ export interface ScannerRow {
   symbol: string;
   price: number;
   price_change_24h_pct: number;
+  volume_24h_usd: number;
   oi_total_usd: number;
   oi_change_4h_pct: number;
   weighted_funding_8h_pct: number;
@@ -103,6 +104,7 @@ export interface ScannerRow {
   nearest_magnet_pct: number | null;
   nearest_magnet_usd: number;
   venues_online: number;
+  is_deep_scored: boolean;
   updated_at: number;
 }
 

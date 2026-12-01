@@ -45,6 +45,7 @@ class _FakeAggregator:
                 symbol="BTCUSDT",
                 price=60000.0,
                 price_change_24h_pct=1.8,
+                volume_24h_usd=18_500_000_000.0,
                 oi_total_usd=12_000_000_000.0,
                 oi_change_4h_pct=4.5,
                 weighted_funding_8h_pct=-0.018,
@@ -56,6 +57,7 @@ class _FakeAggregator:
                 nearest_magnet_pct=2.4,
                 nearest_magnet_usd=85_000_000.0,
                 venues_online=4,
+                is_deep_scored=True,
                 updated_at=1796077000,
             )
         ]
@@ -174,6 +176,8 @@ def test_health_and_scanner():
     sc = client.get("/api/scanner")
     assert sc.status_code == 200
     assert sc.json()[0]["base"] == "BTC"
+    assert sc.json()[0]["volume_24h_usd"] == 18_500_000_000.0
+    assert sc.json()[0]["is_deep_scored"] is True
 
 
 def test_asset_detail_backtest_and_ai_analyze():

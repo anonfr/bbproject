@@ -28,6 +28,40 @@ class BinanceFuturesClient:
         self.client = client
         self._funding_intervals: dict[str, float] = {}
         self._funding_info_ts: float = 0.0
+        self._active_bases: list[str] = []
+        self._exchange_info_ts: float = 0.0
+
+    async def fetch_active_usdt_perps(self) -> list[str]:
+        """Discover all active TRADING USDT-M perpetual contracts on Binance Futures (cached 1h)."""
+        now = time.time()
+        if self._active_bases and (now - self._exchange_info_ts) < 3600.0:
+            return self._active_bases
+        try:
+            r = await self.client.get(f"{BINANCE_FAPI}/fapi/v1/exchangeInfo")
+            if r.status_code == 200:
+                bases: list[str] = []
+                seen: set[str] = set()
+                for sym_info in r.json().get("symbols", []):
+                    if (
+                        sym_info.get("contractType") == "PERPETUAL"
+                        and sym_info.get("quoteAsset") == "USDT"
+                        and sym_info.get("status") == "TRADING"
+                    ):
+                        sym = sym_info.get("symbol", "")
+                        if not sym:
+                            continue
+                        from app.services.exchanges.symbols import register_binance_symbol
+
+                        base = register_binance_symbol(sym)
+                        if base not in seen:
+                            seen.add(base)
+                            bases.append(base)
+                if bases:
+                    self._active_bases = bases
+                    self._exchange_info_ts = now
+        except Exception as exc:
+            logger.warning("Binance exchangeInfo fetch failed: %s", exc)
+        return self._active_bases
 
     async def _ensure_funding_intervals(self) -> dict[str, float]:
         """Cache Binance per-symbol funding intervals (4h / 8h / etc.) for 1 hour."""
@@ -53,8 +87,12 @@ class BinanceFuturesClient:
         interval_hrs = self._funding_intervals.get(symbol, 8.0)
         return raw_rate * (8.0 / interval_hrs) * 100.0
 
-    async def fetch_all_market_snapshots(self, bases: list[str]) -> dict[str, VenueSnapshot]:
-        """Fetch 24h ticker + premiumIndex + fundingInfo + live OI across universe."""
+    async def fetch_all_market_snapshots(
+        self,
+        bases: list[str],
+        deep_bases: set[str] | None = None,
+    ) -> dict[str, VenueSnapshot]:
+        """Fetch 24h ticker + premiumIndex + fundingInfo across all bases, and per-symbol OI only for deep_bases."""
         ticker_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/ticker/24hr")
         prem_req = self.client.get(f"{BINANCE_FAPI}/fapi/v1/premiumIndex")
         info_req = self._ensure_funding_intervals()
@@ -67,22 +105,27 @@ class BinanceFuturesClient:
         if isinstance(prem_res, httpx.Response) and prem_res.status_code == 200:
             prems = {item["symbol"]: item for item in prem_res.json()}
 
+        # Cap per-symbol /openInterest calls strictly to deep_bases (<= 25) to avoid rate limits
+        target_oi_bases = list(deep_bases) if deep_bases is not None else bases[:25]
+        oi_sem = asyncio.Semaphore(10)
+
         async def _get_oi(base: str) -> tuple[str, float | None]:
             spec = get_spec(base)
             if spec.binance not in tickers:
                 return base, None
-            try:
-                r = await self.client.get(
-                    f"{BINANCE_FAPI}/fapi/v1/openInterest",
-                    params={"symbol": spec.binance},
-                )
-                if r.status_code == 200:
-                    return base, float(r.json()["openInterest"])
-            except Exception:
-                pass
-            return base, None
+            async with oi_sem:
+                try:
+                    r = await self.client.get(
+                        f"{BINANCE_FAPI}/fapi/v1/openInterest",
+                        params={"symbol": spec.binance},
+                    )
+                    if r.status_code == 200:
+                        return base, float(r.json()["openInterest"])
+                except Exception:
+                    pass
+                return base, None
 
-        oi_results = await asyncio.gather(*[_get_oi(b) for b in bases])
+        oi_results = await asyncio.gather(*[_get_oi(b) for b in target_oi_bases])
         oi_map = dict(oi_results)
 
         out: dict[str, VenueSnapshot] = {}
@@ -114,8 +157,30 @@ class BinanceFuturesClient:
                 open_interest_usd=oi_usd,
                 volume_24h_usd=vol_usd,
                 basis_bps=round(basis_bps, 2),
+                price_change_24h_pct=float(t.get("priceChangePercent", 0) or 0),
             )
         return out
+
+    async def fetch_open_interest_map(self, bases: list[str]) -> dict[str, float]:
+        """Fetch live Open Interest contracts for a bounded list of deep-scored symbols."""
+        sem = asyncio.Semaphore(10)
+
+        async def _get_oi(base: str) -> tuple[str, float | None]:
+            spec = get_spec(base)
+            async with sem:
+                try:
+                    r = await self.client.get(
+                        f"{BINANCE_FAPI}/fapi/v1/openInterest",
+                        params={"symbol": spec.binance},
+                    )
+                    if r.status_code == 200:
+                        return base, float(r.json()["openInterest"])
+                except Exception:
+                    pass
+                return base, None
+
+        results = await asyncio.gather(*[_get_oi(b) for b in bases])
+        return {b: oi for b, oi in results if oi is not None}
 
     async def fetch_klines(self, base: str, interval: str = "15m", limit: int = 200) -> list[CandleBar]:
         spec = get_spec(base)
