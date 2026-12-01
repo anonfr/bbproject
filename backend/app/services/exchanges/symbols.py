@@ -108,6 +108,7 @@ def register_binance_symbol(binance_sym: str) -> str:
     bybit_sym = s
     okx_sym = f"{base}-USDT-SWAP"
     hl_sym = f"k{base}" if scale == 1000.0 else base
+    hl_scale = 1000.0 if scale == 1000.0 else 1.0
 
     spec = VenueSymbolSpec(
         binance=s,
@@ -117,7 +118,7 @@ def register_binance_symbol(binance_sym: str) -> str:
         binance_scale=scale,
         bybit_scale=scale,
         okx_scale=1.0,
-        hl_scale=scale,
+        hl_scale=hl_scale,
     )
     DYNAMIC_SPECS[base] = spec
     _REVERSE_DYNAMIC_MAP[s] = base

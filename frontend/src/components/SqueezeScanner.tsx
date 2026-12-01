@@ -29,7 +29,12 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
       if (sortMode === "VOL") return b.volume_24h_usd - a.volume_24h_usd;
       if (sortMode === "SHORT") return b.short_squeeze_score - a.short_squeeze_score;
       if (sortMode === "LONG") return b.long_squeeze_score - a.long_squeeze_score;
-      if (sortMode === "OI") return Math.abs(b.oi_change_4h_pct) - Math.abs(a.oi_change_4h_pct);
+      if (sortMode === "OI") {
+        return (
+          Math.abs(b.oi_change_4h_pct) - Math.abs(a.oi_change_4h_pct) ||
+          b.oi_total_usd - a.oi_total_usd
+        );
+      }
       return (
         Math.max(b.short_squeeze_score, b.long_squeeze_score) -
         Math.max(a.short_squeeze_score, a.long_squeeze_score)
@@ -61,9 +66,9 @@ export function SqueezeScanner({ rows, selectedBase, onSelect }: SqueezeScannerP
     const domScore = Math.max(row.short_squeeze_score, row.long_squeeze_score);
 
     const subtitle =
-      sortMode === "VOL" || row.oi_total_usd <= 0
-        ? `Vol ${formatUsd(row.volume_24h_usd)}`
-        : `OI ${formatUsd(row.oi_total_usd)} (${formatPct(row.oi_change_4h_pct, 1)})`;
+      row.is_deep_scored && sortMode !== "VOL"
+        ? `OI ${formatUsd(row.oi_total_usd)} (${formatPct(row.oi_change_4h_pct, 1)})`
+        : `Vol ${formatUsd(row.volume_24h_usd)}`;
 
     return (
       <button

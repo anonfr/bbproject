@@ -16,7 +16,7 @@ export function AiStrategistPanel({ thesis, loading, onRunAnalysis }: AiStrategi
             AI Microstructure Strategist
           </h3>
           <p className="text-[11px] text-[var(--text-muted)]">
-            Quant thesis grounded in 4-venue metrics &amp; 21d edge
+            Quant thesis grounded in 4-venue metrics &amp; 20d edge
           </p>
         </div>
 
@@ -92,7 +92,7 @@ export function AiStrategistPanel({ thesis, loading, onRunAnalysis }: AiStrategi
               </div>
               <ul className="space-y-1 font-mono-num text-[11px] text-[var(--text-primary)]">
                 {thesis.magnet_targets.map((m, i) => (
-                  <li key={i} className="truncate">
+                  <li key={i} className="truncate" title={m}>
                     • {m}
                   </li>
                 ))}

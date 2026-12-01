@@ -36,6 +36,13 @@ const MIN_GAP_PCT_BY_TF: Record<ChartInterval, number> = {
   "1d": 9.0,
 };
 
+const EXPECTED_STEP_SEC: Record<ChartInterval, number> = {
+  "15m": 900,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+};
+
 function pickSpacedClusters(
   clusters: LiquidationCluster[],
   side: "short_liq" | "long_liq",
@@ -187,6 +194,12 @@ export function PriceClusterChart({
     const candleSeries = candleSeriesRef.current;
     const cvdSeries = cvdSeriesRef.current;
     if (!chart || !candleSeries || !cvdSeries || candles.length === 0) return;
+
+    // Guard against stale candles from the previous timeframe during async transitions
+    if (candles.length >= 2) {
+      const step = candles[1].time - candles[0].time;
+      if (step !== EXPECTED_STEP_SEC[interval]) return;
+    }
 
     const isLight = theme === "light";
     const upColor = isLight ? "#059669" : "#10b981";

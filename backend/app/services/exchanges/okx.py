@@ -26,7 +26,7 @@ _liq_seq = itertools.count(1)
 class OkxSwapClient:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
-        self._sem = asyncio.Semaphore(6)
+        self._sem = asyncio.Semaphore(4)
         self._ct_multipliers: dict[str, float] = {}
         self._ct_ts: float = 0.0
 
@@ -97,7 +97,7 @@ class OkxSwapClient:
                 except Exception:
                     pass
                 finally:
-                    await asyncio.sleep(0.15)
+                    await asyncio.sleep(0.25)
             return base, None
 
         funding_results = await asyncio.gather(*[_get_funding(b) for b in target_funding])
@@ -152,7 +152,7 @@ class OkxSwapClient:
                 except Exception:
                     pass
                 finally:
-                    await asyncio.sleep(0.15)
+                    await asyncio.sleep(0.25)
             return base, None
 
         results = await asyncio.gather(*[_get_funding(b) for b in bases])

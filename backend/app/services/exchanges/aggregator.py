@@ -209,7 +209,7 @@ class MarketAggregator:
         now = time.time()
         if base in self._funding_cache:
             ts, cached = self._funding_cache[base]
-            if (now - ts) < 600.0 and len(cached) >= min(limit, 30):
+            if (now - ts) < 600.0 and len(cached) >= limit:
                 return cached
         try:
             data = await self.binance.fetch_funding_history(base, limit=limit)
@@ -326,9 +326,9 @@ class MarketAggregator:
                     c_res, oi_res, f_res, ls_res, ob_res = await asyncio.gather(
                         self._fetch_klines_with_fallback(base, interval="15m", limit=240),
                         self.binance.fetch_oi_history(base, period="15m", limit=96),
-                        self._get_cached_funding_history(base, limit=60),
+                        self._get_cached_funding_history(base, limit=150),
                         self._get_cached_ls_ratios(base, limit=12),
-                        self._fetch_orderbook_with_fallback(base, limit=100),
+                        self._fetch_orderbook_with_fallback(base, limit=500),
                         return_exceptions=True,
                     )
 
@@ -412,7 +412,7 @@ class MarketAggregator:
             if now - ts < 12.0:
                 return cached
 
-        venues = self.venue_map.get(b, [])
+        venues = [v.model_copy() for v in self.venue_map.get(b, [])]
         if not venues:
             bn, bb, okx, hl = await asyncio.gather(
                 self.binance.fetch_all_market_snapshots([b], deep_bases={b}),
@@ -424,8 +424,9 @@ class MarketAggregator:
             for src in (bn, bb, okx, hl):
                 if isinstance(src, dict) and b in src:
                     venues.append(src[b])
-            if venues:
-                self.venue_map[b] = venues
+
+        need_bn_oi = any(v.venue == "binance" and v.open_interest_usd <= 0 for v in venues)
+        need_okx_fund = any(v.venue == "okx" and v.funding_rate_8h_pct is None for v in venues)
 
         chart_req = self._fetch_klines_with_fallback(b, interval=interval, limit=1000)
         chart_oi_req = self.binance.fetch_oi_history(b, period=interval, limit=200)
@@ -439,7 +440,27 @@ class MarketAggregator:
             if interval != "15m"
             else asyncio.sleep(0, result=None)
         )
-        candles_res, chart_oi_res, feat_candles_res, feat_oi_res, fund_res, ls_res, ob_res = await asyncio.gather(
+        bn_oi_req = (
+            self.binance.fetch_open_interest_map([b])
+            if need_bn_oi
+            else asyncio.sleep(0, result={})
+        )
+        okx_fund_req = (
+            self.okx.fetch_funding_map([b])
+            if need_okx_fund
+            else asyncio.sleep(0, result={})
+        )
+        (
+            candles_res,
+            chart_oi_res,
+            feat_candles_res,
+            feat_oi_res,
+            fund_res,
+            ls_res,
+            ob_res,
+            bn_oi_res,
+            okx_fund_res,
+        ) = await asyncio.gather(
             chart_req,
             chart_oi_req,
             feat_candles_req,
@@ -447,6 +468,8 @@ class MarketAggregator:
             self._get_cached_funding_history(b, limit=80),
             self._get_cached_ls_ratios(b, limit=48),
             self._fetch_orderbook_with_fallback(b, limit=500),
+            bn_oi_req,
+            okx_fund_req,
             return_exceptions=True,
         )
 
@@ -463,6 +486,22 @@ class MarketAggregator:
         fund_hist = fund_res if isinstance(fund_res, list) else []
         ls_ratios = ls_res if isinstance(ls_res, dict) else {}
         ob_raw = ob_res if isinstance(ob_res, dict) else None
+        bn_oi_map = bn_oi_res if isinstance(bn_oi_res, dict) else {}
+        okx_fund_map = okx_fund_res if isinstance(okx_fund_res, dict) else {}
+
+        # Enrich Tier-1 Binance OI and OKX funding on-demand before scoring & caching
+        spec = get_spec(b)
+        for v in venues:
+            if v.venue == "binance" and v.open_interest_usd <= 0:
+                if b in bn_oi_map and v.mark_price > 0:
+                    v.open_interest_usd = bn_oi_map[b] * (v.mark_price * spec.binance_scale)
+                elif oi_hist:
+                    v.open_interest_usd = float(oi_hist[-1].get("oi_usd") or 0.0)
+            elif v.venue == "okx" and v.funding_rate_8h_pct is None and b in okx_fund_map:
+                v.funding_rate_8h_pct = okx_fund_map[b]
+
+        if venues:
+            self.venue_map[b] = venues
 
         price = feat_candles[-1].close if feat_candles else (venues[0].mark_price if venues else 0.0)
         total_oi = sum(v.open_interest_usd for v in venues) or (oi_hist[-1]["oi_usd"] if oi_hist else 1.0)
@@ -560,6 +599,7 @@ class MarketAggregator:
         base: str,
         direction: str | None = None,
         threshold: float = 40.0,
+        force: bool = False,
     ) -> AiStrategistThesis:
         b = base.upper().replace("USDT", "").replace("-SWAP", "").strip("/")
         detail = await self.get_asset_detail(b, interval="15m")
@@ -568,7 +608,7 @@ class MarketAggregator:
         )
         key = (b, bt_dir, threshold)
         now = time.time()
-        if key in self._ai_cache:
+        if not force and key in self._ai_cache:
             ts, cached = self._ai_cache[key]
             if now - ts < 60.0:
                 return cached

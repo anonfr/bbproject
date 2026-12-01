@@ -26,6 +26,7 @@ export default function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTick, setDetailTick] = useState(0);
+  const [silentRefresh, setSilentRefresh] = useState(false);
 
   const [btDir, setBtDir] = useState<"SHORT_SQUEEZE" | "LONG_SQUEEZE">("SHORT_SQUEEZE");
   const [btThreshold, setBtThreshold] = useState<number>(40);
@@ -51,9 +52,10 @@ export default function App() {
     }
   }, [scanner, didAutoSelect]);
 
-  // Auto-refresh active asset detail every 30s so chart, score, and venues stay live
+  // Auto-refresh active asset detail every 30s silently without flashing loading overlay
   useEffect(() => {
     const id = window.setInterval(() => {
+      setSilentRefresh(true);
       setDetailTick((t) => t + 1);
     }, 30_000);
     return () => window.clearInterval(id);
@@ -63,7 +65,9 @@ export default function App() {
   useEffect(() => {
     const controller = new AbortController();
     const loadDetail = async () => {
-      setDetailLoading(true);
+      if (!silentRefresh) {
+        setDetailLoading(true);
+      }
       setDetailError(null);
       try {
         const res = await fetch(`/api/asset/${selectedBase}?interval=${interval}`, {
@@ -85,7 +89,10 @@ export default function App() {
           setDetail(null);
         }
       } finally {
-        if (!controller.signal.aborted) setDetailLoading(false);
+        if (!controller.signal.aborted) {
+          setDetailLoading(false);
+          setSilentRefresh(false);
+        }
       }
     };
     loadDetail();
@@ -120,11 +127,17 @@ export default function App() {
 
   // Fetch AI thesis locked to exact direction & threshold, with AbortController
   const fetchAiThesis = useCallback(
-    async (base: string, dir: "SHORT_SQUEEZE" | "LONG_SQUEEZE", thr: number, signal?: AbortSignal) => {
+    async (
+      base: string,
+      dir: "SHORT_SQUEEZE" | "LONG_SQUEEZE",
+      thr: number,
+      signal?: AbortSignal,
+      force = false
+    ) => {
       setAiLoading(true);
       try {
         const res = await fetch(
-          `/api/analyze/${base}?direction=${dir}&threshold=${thr}`,
+          `/api/analyze/${base}?direction=${dir}&threshold=${thr}&force=${force}`,
           { method: "POST", signal }
         );
         if (!res.ok) {
@@ -149,6 +162,7 @@ export default function App() {
   }, [selectedBase, btDir, btThreshold, fetchAiThesis]);
 
   const handleSelectBase = (base: string) => {
+    setSilentRefresh(false);
     setSelectedBase(base);
     const match = scanner.find((r) => r.base === base);
     if (match) {
@@ -158,6 +172,7 @@ export default function App() {
 
   const handleForceRefresh = async () => {
     setRefreshing(true);
+    setSilentRefresh(false);
     await refreshScanner();
     setDetailTick((t) => t + 1);
     setRefreshing(false);
@@ -232,7 +247,10 @@ export default function App() {
                       <PriceClusterChart
                         symbol={detail.symbol}
                         interval={interval}
-                        onIntervalChange={setInterval}
+                        onIntervalChange={(iv) => {
+                          setSilentRefresh(false);
+                          setInterval(iv);
+                        }}
                         candles={detail.candles}
                         clusters={detail.clusters}
                         theme={theme}
@@ -256,7 +274,7 @@ export default function App() {
                       <AiStrategistPanel
                         thesis={thesis}
                         loading={aiLoading}
-                        onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold)}
+                        onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold, undefined, true)}
                       />
                     </div>
                     <div className="xl:col-span-6">
@@ -279,7 +297,7 @@ export default function App() {
                     <AiStrategistPanel
                       thesis={thesis}
                       loading={aiLoading}
-                      onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold)}
+                      onRunAnalysis={() => fetchAiThesis(selectedBase, btDir, btThreshold, undefined, true)}
                     />
                   </div>
                   <div className="xl:col-span-6">

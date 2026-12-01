@@ -115,12 +115,12 @@ def run_squeeze_event_backtest(
             min_l = min(b.low for b in fwd_bars)
 
             if is_short:
-                mfe = ((max_h - entry) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
+                mfe = max(0.0, ((max_h - entry) / entry) * 100.0 - ROUND_TRIP_FEE_PCT)
                 mae = ((min_l - entry) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
                 dir_4 = ret_4 - ROUND_TRIP_FEE_PCT
                 dir_12 = ret_12 - ROUND_TRIP_FEE_PCT
             else:
-                mfe = ((entry - min_l) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
+                mfe = max(0.0, ((entry - min_l) / entry) * 100.0 - ROUND_TRIP_FEE_PCT)
                 mae = ((entry - max_h) / entry) * 100.0 - ROUND_TRIP_FEE_PCT
                 dir_4 = -ret_4 - ROUND_TRIP_FEE_PCT
                 dir_12 = -ret_12 - ROUND_TRIP_FEE_PCT

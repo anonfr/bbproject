@@ -209,3 +209,123 @@ def test_404_on_unknown_ticker():
     assert client.get("/api/asset/NONEXISTENT999").status_code == 404
     assert client.get("/api/backtest/NONEXISTENT999").status_code == 404
     assert client.post("/api/analyze/NONEXISTENT999").status_code == 404
+
+
+def test_analyze_force_flag_bypasses_ai_cache(monkeypatch):
+    import asyncio
+    from app.services.exchanges.aggregator import MarketAggregator
+
+    agg = MarketAggregator()
+    agg.venue_map["TEST"] = [
+        VenueSnapshot(
+            venue="binance",
+            symbol="TESTUSDT",
+            mark_price=10.0,
+            index_price=10.0,
+            funding_rate_8h_pct=-0.02,
+            open_interest_usd=0.0,  # Tier-1 unpopulated OI -> must be enriched on-demand
+            volume_24h_usd=50_000_000.0,
+            basis_bps=0.0,
+        ),
+        VenueSnapshot(
+            venue="okx",
+            symbol="TEST-USDT-SWAP",
+            mark_price=10.0,
+            index_price=10.0,
+            funding_rate_8h_pct=None,  # Tier-1 missing OKX funding -> must be enriched on-demand
+            open_interest_usd=20_000_000.0,
+            volume_24h_usd=25_000_000.0,
+            basis_bps=0.0,
+        ),
+    ]
+
+    candles = [
+        CandleBar(
+            time=1796000000 + i * 900,
+            open=9.9,
+            high=10.1,
+            low=9.8,
+            close=10.0,
+            volume=1_000_000.0,
+            taker_buy_volume=600_000.0,
+            cvd_delta=200_000.0,
+        )
+        for i in range(60)
+    ]
+
+    async def _fake_klines(*args, **kwargs):
+        return candles
+
+    async def _fake_oi_hist(*args, **kwargs):
+        return [{"time": candles[-1].time, "oi_contracts": 5_000_000.0, "oi_usd": 50_000_000.0}]
+
+    async def _fake_fund_hist(*args, **kwargs):
+        return [{"time": candles[-1].time, "funding_pct": -0.01}]
+
+    async def _fake_ls(*args, **kwargs):
+        return {}
+
+    async def _fake_ob(*args, **kwargs):
+        return {"bids": [[9.95, 1000.0]], "asks": [[10.05, 500.0]]}
+
+    async def _fake_bn_oi(bases):
+        return {"TEST": 4_000_000.0}  # 4M * $10 = $40M
+
+    async def _fake_okx_fund(bases):
+        return {"TEST": -0.015}
+
+    async def _fake_perps():
+        return ["TEST"]
+
+    monkeypatch.setattr(agg.binance, "fetch_active_usdt_perps", _fake_perps)
+    monkeypatch.setattr(agg, "_fetch_klines_with_fallback", _fake_klines)
+    monkeypatch.setattr(agg.binance, "fetch_oi_history", _fake_oi_hist)
+    monkeypatch.setattr(agg, "_get_cached_funding_history", _fake_fund_hist)
+    monkeypatch.setattr(agg, "_get_cached_ls_ratios", _fake_ls)
+    monkeypatch.setattr(agg, "_fetch_orderbook_with_fallback", _fake_ob)
+    monkeypatch.setattr(agg.binance, "fetch_open_interest_map", _fake_bn_oi)
+    monkeypatch.setattr(agg.okx, "fetch_funding_map", _fake_okx_fund)
+
+    detail = asyncio.run(agg.get_asset_detail("TEST", interval="15m"))
+    bn_v = next(v for v in detail.venues if v.venue == "binance")
+    okx_v = next(v for v in detail.venues if v.venue == "okx")
+    assert bn_v.open_interest_usd == 40_000_000.0
+    assert okx_v.funding_rate_8h_pct == -0.015
+
+    calls = 0
+
+    async def _fake_ai(d, bt):
+        nonlocal calls
+        calls += 1
+        from app.models.schemas import AiStrategistThesis
+
+        return AiStrategistThesis(
+            symbol=d.symbol,
+            generated_at=1796077000 + calls,
+            engine_mode="quant_reasoning_engine",
+            headline=f"Thesis #{calls}",
+            bias="SHORT_SQUEEZE",
+            confidence=70,
+            regime_diagnosis="diag",
+            trigger_zone="trig",
+            magnet_targets=["t1"],
+            invalidation_level="inv",
+            trap_warnings=["warn"],
+            execution_playbook=["step1"],
+            cited_metrics={},
+        )
+
+    monkeypatch.setattr("app.services.exchanges.aggregator.generate_ai_thesis", _fake_ai)
+
+    app = FastAPI()
+    app.include_router(router)
+    app.state.aggregator = agg
+    client = TestClient(app)
+
+    r1 = client.post("/api/analyze/TEST?direction=SHORT_SQUEEZE&threshold=40")
+    r2 = client.post("/api/analyze/TEST?direction=SHORT_SQUEEZE&threshold=40")
+    r3 = client.post("/api/analyze/TEST?direction=SHORT_SQUEEZE&threshold=40&force=true")
+    assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200
+    assert r1.json()["headline"] == "Thesis #1"
+    assert r2.json()["headline"] == "Thesis #1"  # Cached
+    assert r3.json()["headline"] == "Thesis #2"  # Force bypassed cache

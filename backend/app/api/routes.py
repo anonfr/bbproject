@@ -83,11 +83,12 @@ async def analyze_asset(
     base: str,
     direction: str | None = Query(None, pattern="^(SHORT_SQUEEZE|LONG_SQUEEZE)$"),
     threshold: float = Query(40.0, ge=20.0, le=85.0),
+    force: bool = Query(False),
 ) -> AiStrategistThesis:
     agg = request.app.state.aggregator
     try:
         if hasattr(agg, "analyze_asset"):
-            return await agg.analyze_asset(base, direction=direction, threshold=threshold)
+            return await agg.analyze_asset(base, direction=direction, threshold=threshold, force=force)
         # Compatibility path for test doubles implementing get_asset_detail + run_backtest
         from app.services.ai.strategist import generate_ai_thesis
 
