@@ -33,6 +33,16 @@ export function TopNav({
   const totalOi = scanner.reduce((acc, r) => acc + r.oi_total_usd, 0);
   const topShort = [...scanner].sort((a, b) => b.short_squeeze_score - a.short_squeeze_score)[0];
   const topLong = [...scanner].sort((a, b) => b.long_squeeze_score - a.long_squeeze_score)[0];
+  const topGainer = [...scanner]
+    .filter((r) => r.volume_24h_usd >= 500_000)
+    .sort((a, b) => b.price_change_24h_pct - a.price_change_24h_pct)[0];
+  const nextGainer = [...scanner]
+    .filter((r) => r.volume_24h_usd >= 1_000_000 && r.price_change_24h_pct < 22)
+    .sort(
+      (a, b) =>
+        (b.next_gainer_score ?? b.short_squeeze_score * 0.7) -
+        (a.next_gainer_score ?? a.short_squeeze_score * 0.7)
+    )[0];
   const tapeTotal = liquidations.reduce((a, b) => a + b.notional_usd, 0);
 
   return (
@@ -94,6 +104,34 @@ export function TopNav({
             <strong className="text-[var(--text-primary)] font-semibold">{formatUsd(tapeTotal)}</strong>
           </span>
         </div>
+
+        {topGainer && (
+          <button
+            onClick={() => onSelectBase(topGainer.base)}
+            className="hidden 2xl:flex items-center gap-1.5 px-2.5 py-1 rounded-md panel-subtle hover:bg-[var(--bg-hover)] transition cursor-pointer text-[11px] font-mono-num"
+            title="Top 24h Gainer"
+          >
+            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: "var(--bull)" }} />
+            <span className="text-[var(--text-muted)] font-sans">Gainer</span>
+            <span className="font-semibold" style={{ color: "var(--bull)" }}>
+              {topGainer.base} +{topGainer.price_change_24h_pct.toFixed(1)}%
+            </span>
+          </button>
+        )}
+
+        {nextGainer && (
+          <button
+            onClick={() => onSelectBase(nextGainer.base)}
+            className="hidden 2xl:flex items-center gap-1.5 px-2.5 py-1 rounded-md panel-subtle hover:bg-[var(--bg-hover)] transition cursor-pointer text-[11px] font-mono-num"
+            title="Top Pre-Breakout Next Gainer Candidate"
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            <span className="text-[var(--text-muted)] font-sans">Next</span>
+            <span className="font-semibold text-[var(--text-primary)]">
+              {nextGainer.base} {(nextGainer.next_gainer_score ?? nextGainer.short_squeeze_score * 0.7).toFixed(0)}
+            </span>
+          </button>
+        )}
 
         {topShort && (
           <button

@@ -99,6 +99,7 @@ export interface ScannerRow {
   funding_zscore: number;
   short_squeeze_score: number;
   long_squeeze_score: number;
+  next_gainer_score?: number;
   dominant_bias: "SHORT_SQUEEZE" | "LONG_SQUEEZE" | "NEUTRAL";
   regime: DerivativesRegime;
   nearest_magnet_pct: number | null;
@@ -136,6 +137,7 @@ export interface AssetDetailResponse {
   updated_at: number;
   short_squeeze_score: number;
   long_squeeze_score: number;
+  next_gainer_score?: number;
   dominant_bias: "SHORT_SQUEEZE" | "LONG_SQUEEZE" | "NEUTRAL";
   breakdown_short: SqueezeScoreBreakdown;
   breakdown_long: SqueezeScoreBreakdown;

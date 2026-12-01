@@ -599,18 +599,21 @@ export function PriceClusterChart({
           <div className="flex items-center p-0.5 rounded-md panel-subtle font-mono-num text-[10px]">
             <button
               onClick={() => zoomBars(100)}
+              title="Zoom to last 100 candles"
               className="px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded cursor-pointer"
             >
-              100B
+              100 bars
             </button>
             <button
               onClick={() => zoomBars(300)}
+              title="Zoom to last 300 candles"
               className="px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded cursor-pointer"
             >
-              300B
+              300 bars
             </button>
             <button
               onClick={() => zoomBars("ALL")}
+              title="Fit all loaded candles"
               className="px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] rounded cursor-pointer"
             >
               All

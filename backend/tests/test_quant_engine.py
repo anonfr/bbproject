@@ -373,3 +373,30 @@ def test_estimate_recent_swept_liquidations_detects_breakout_squeeze():
     assert summary.peak_short_swept_price is not None
     assert 0.0241 < summary.peak_short_swept_price <= 0.0285
     assert summary.swept_long_usd == 0.0
+
+
+def test_next_gainer_score_favors_pre_breakout_over_exhausted_pump():
+    from app.services.exchanges.aggregator import compute_next_gainer_score
+
+    coiled = compute_next_gainer_score(
+        short_score=74.0,
+        price_change_24h_pct=4.5,
+        weighted_funding_8h_pct=-0.025,
+        oi_change_4h_pct=4.0,
+        avg_basis_bps=-8.0,
+        volume_24h_usd=80_000_000.0,
+        taker_ratio=1.25,
+        cvd_slope=0.3,
+    )
+    already_pumped = compute_next_gainer_score(
+        short_score=74.0,
+        price_change_24h_pct=35.0,
+        weighted_funding_8h_pct=-0.025,
+        oi_change_4h_pct=4.0,
+        avg_basis_bps=-8.0,
+        volume_24h_usd=80_000_000.0,
+        taker_ratio=1.25,
+        cvd_slope=0.3,
+    )
+    assert coiled > 65.0
+    assert already_pumped < coiled * 0.5

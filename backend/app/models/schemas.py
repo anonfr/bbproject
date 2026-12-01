@@ -108,6 +108,7 @@ class ScannerRow(BaseModel):
     funding_zscore: float
     short_squeeze_score: float = Field(ge=0.0, le=100.0)
     long_squeeze_score: float = Field(ge=0.0, le=100.0)
+    next_gainer_score: float = Field(default=0.0, ge=0.0, le=100.0)
     dominant_bias: Literal["SHORT_SQUEEZE", "LONG_SQUEEZE", "NEUTRAL"]
     regime: DerivativesRegime
     nearest_magnet_pct: float | None = None

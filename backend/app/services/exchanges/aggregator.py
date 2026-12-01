@@ -35,13 +35,53 @@ from app.services.quant.scorer import compute_squeeze_scores
 logger = logging.getLogger(__name__)
 
 
+def compute_next_gainer_score(
+    *,
+    short_score: float,
+    price_change_24h_pct: float,
+    weighted_funding_8h_pct: float,
+    oi_change_4h_pct: float,
+    avg_basis_bps: float,
+    volume_24h_usd: float,
+    taker_ratio: float = 1.0,
+    cvd_slope: float = 0.0,
+) -> float:
+    """Score pre-breakout candidates likely to enter Top Gainers next (0..100)."""
+    # Prefer early ignition (-5%..+10% 24h) and taper off once already extended >+20%
+    if price_change_24h_pct >= 25.0:
+        stage_mult = 0.28
+        ignition_pts = 0.0
+    elif price_change_24h_pct >= 12.0:
+        stage_mult = float(np.interp(price_change_24h_pct, [12.0, 25.0], [0.85, 0.35]))
+        ignition_pts = 2.0
+    elif price_change_24h_pct >= 0.0:
+        stage_mult = 1.0
+        ignition_pts = 7.0 if 1.0 <= price_change_24h_pct <= 9.0 else 3.0
+    elif price_change_24h_pct >= -8.0:
+        stage_mult = 0.90
+        ignition_pts = 1.0
+    else:
+        stage_mult = 0.65
+        ignition_pts = 0.0
+
+    squeeze_pts = short_score * 0.52
+    funding_pts = float(np.clip(max(0.0, -weighted_funding_8h_pct) / 0.03 * 16.0, 0.0, 16.0))
+    oi_pts = float(np.clip(max(0.0, oi_change_4h_pct) / 5.0 * 12.0, 0.0, 12.0))
+    basis_pts = float(np.clip(max(0.0, -avg_basis_bps) / 12.0 * 7.0, 0.0, 7.0))
+    liq_pts = float(np.clip((np.log10(max(volume_24h_usd, 1.0)) - 6.0) * 3.5, 0.0, 10.0))
+    flow_pts = float(np.clip(max(0.0, taker_ratio - 1.0) * 14.0 + max(0.0, cvd_slope) * 8.0, 0.0, 8.0))
+
+    raw = float(np.clip(squeeze_pts + funding_pts + oi_pts + basis_pts + liq_pts + flow_pts + ignition_pts, 0.0, 100.0))
+    return round(float(np.clip(raw * stage_mult, 0.0, 100.0)), 1)
+
+
 def _tier1_fast_score(venues: list[VenueSnapshot], base: str, now_ts: int) -> ScannerRow:
     """Compute a rate-limit-free Tier-1 squeeze estimate from batch venue snapshots."""
     total_oi = sum(v.open_interest_usd for v in venues)
     total_vol = sum(v.volume_24h_usd for v in venues)
     bn_v = next((v for v in venues if v.venue == "binance"), None)
     price = bn_v.mark_price if bn_v else venues[0].mark_price
-    p_24h = (bn_v.price_change_24h_pct or 0.0) if bn_v else 0.0
+    p_24h = next((v.price_change_24h_pct for v in venues if v.price_change_24h_pct is not None), 0.0)
 
     valid_f = [v for v in venues if v.funding_rate_8h_pct is not None]
     f_oi = sum(v.open_interest_usd for v in valid_f)
@@ -82,6 +122,15 @@ def _tier1_fast_score(venues: list[VenueSnapshot], base: str, now_ts: int) -> Sc
     else:
         bias = "NEUTRAL"
 
+    next_gainer = compute_next_gainer_score(
+        short_score=short_score,
+        price_change_24h_pct=p_24h,
+        weighted_funding_8h_pct=w_fund,
+        oi_change_4h_pct=0.0,
+        avg_basis_bps=avg_basis,
+        volume_24h_usd=total_vol,
+    )
+
     return ScannerRow(
         base=base,
         symbol=get_spec(base).binance,
@@ -94,6 +143,7 @@ def _tier1_fast_score(venues: list[VenueSnapshot], base: str, now_ts: int) -> Sc
         funding_zscore=0.0,
         short_squeeze_score=short_score,
         long_squeeze_score=long_score,
+        next_gainer_score=next_gainer,
         dominant_bias=bias,
         regime=regime,
         nearest_magnet_pct=None,
@@ -399,18 +449,31 @@ class MarketAggregator:
                     mag_pct = features.nearest_short_cluster_pct
                     mag_usd = features.nearest_short_cluster_usd
 
+                total_vol = round(sum(v.volume_24h_usd for v in venues), 0)
+                next_gainer = compute_next_gainer_score(
+                    short_score=short_score,
+                    price_change_24h_pct=features.price_change_24h_pct,
+                    weighted_funding_8h_pct=features.weighted_funding_8h_pct,
+                    oi_change_4h_pct=features.oi_change_4h_pct,
+                    avg_basis_bps=features.avg_basis_bps,
+                    volume_24h_usd=total_vol,
+                    taker_ratio=features.taker_buy_sell_ratio_1h,
+                    cvd_slope=features.cvd_4h_slope,
+                )
+
                 return ScannerRow(
                     base=base,
                     symbol=get_spec(base).binance,
                     price=price,
                     price_change_24h_pct=features.price_change_24h_pct,
-                    volume_24h_usd=round(sum(v.volume_24h_usd for v in venues), 0),
+                    volume_24h_usd=total_vol,
                     oi_total_usd=features.oi_total_usd,
                     oi_change_4h_pct=features.oi_change_4h_pct,
                     weighted_funding_8h_pct=features.weighted_funding_8h_pct,
                     funding_zscore=features.funding_zscore,
                     short_squeeze_score=short_score,
                     long_squeeze_score=long_score,
+                    next_gainer_score=next_gainer,
                     dominant_bias=bias,
                     regime=features.regime,
                     nearest_magnet_pct=mag_pct,

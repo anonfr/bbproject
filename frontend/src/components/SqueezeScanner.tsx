@@ -10,10 +10,15 @@ interface SqueezeScannerProps {
   liveSelectedPrice?: number | null;
 }
 
-type SortMode = "TOP" | "VOL" | "SHORT" | "LONG" | "OI";
+type SortMode = "TOP" | "GAIN" | "NEXT" | "VOL" | "SHORT" | "LONG" | "OI";
 
 const PINNED_BASES = ["BTC", "ETH"] as const;
 const DEFAULT_VISIBLE_LIMIT = 80;
+
+function getNextGainerScore(row: ScannerRow): number {
+  if (typeof row.next_gainer_score === "number") return row.next_gainer_score;
+  return row.short_squeeze_score * 0.7;
+}
 
 export function SqueezeScanner({
   rows,
@@ -32,6 +37,10 @@ export function SqueezeScanner({
 
   const { pinnedRows, rankedRows, totalNonPinned } = useMemo(() => {
     const sortFn = (a: ScannerRow, b: ScannerRow) => {
+      if (sortMode === "GAIN") return b.price_change_24h_pct - a.price_change_24h_pct;
+      if (sortMode === "NEXT") {
+        return getNextGainerScore(b) - getNextGainerScore(a) || b.volume_24h_usd - a.volume_24h_usd;
+      }
       if (sortMode === "VOL") return b.volume_24h_usd - a.volume_24h_usd;
       if (sortMode === "SHORT") return b.short_squeeze_score - a.short_squeeze_score;
       if (sortMode === "LONG") return b.long_squeeze_score - a.long_squeeze_score;
@@ -50,6 +59,23 @@ export function SqueezeScanner({
     if (cleanQuery) {
       const matched = [...rows].filter((r) => r.base.includes(cleanQuery)).sort(sortFn);
       return { pinnedRows: [] as ScannerRow[], rankedRows: matched, totalNonPinned: matched.length };
+    }
+
+    if (sortMode === "GAIN") {
+      const liquidGainers = rows
+        .filter((r) => r.volume_24h_usd >= 500_000)
+        .sort(sortFn);
+      const sliced = showAll ? liquidGainers : liquidGainers.slice(0, DEFAULT_VISIBLE_LIMIT);
+      return { pinnedRows: [] as ScannerRow[], rankedRows: sliced, totalNonPinned: liquidGainers.length };
+    }
+
+    if (sortMode === "NEXT") {
+      // Pre-breakout watchlist: exclude thinly traded illiquid pairs and already-exhausted >22% runners
+      const candidates = rows
+        .filter((r) => r.volume_24h_usd >= 1_000_000 && r.price_change_24h_pct < 22)
+        .sort(sortFn);
+      const sliced = showAll ? candidates : candidates.slice(0, DEFAULT_VISIBLE_LIMIT);
+      return { pinnedRows: [] as ScannerRow[], rankedRows: sliced, totalNonPinned: candidates.length };
     }
 
     const pinned: ScannerRow[] = [];
@@ -72,9 +98,40 @@ export function SqueezeScanner({
     const domScore = Math.max(row.short_squeeze_score, row.long_squeeze_score);
 
     const subtitle =
-      row.is_deep_scored && sortMode !== "VOL"
-        ? `OI ${formatUsd(row.oi_total_usd)} (${formatPct(row.oi_change_4h_pct, 1)})`
-        : `Vol ${formatUsd(row.volume_24h_usd)}`;
+      sortMode === "GAIN" || sortMode === "NEXT"
+        ? `Vol ${formatUsd(row.volume_24h_usd)} · Fnd ${row.weighted_funding_8h_pct >= 0 ? "+" : ""}${row.weighted_funding_8h_pct.toFixed(3)}%`
+        : row.is_deep_scored && sortMode !== "VOL"
+          ? `OI ${formatUsd(row.oi_total_usd)} (${formatPct(row.oi_change_4h_pct, 1)})`
+          : `Vol ${formatUsd(row.volume_24h_usd)}`;
+
+    const rightBadge =
+      sortMode === "GAIN" ? (
+        <span
+          className="font-semibold"
+          style={{ color: row.price_change_24h_pct >= 0 ? "var(--bull)" : "var(--bear)" }}
+        >
+          {formatPct(row.price_change_24h_pct, 1)}
+        </span>
+      ) : sortMode === "NEXT" ? (
+        <span className="font-semibold flex items-center gap-1.5">
+          <span style={{ color: row.price_change_24h_pct >= 0 ? "var(--bull)" : "var(--text-muted)" }}>
+            {formatPct(row.price_change_24h_pct, 1)}
+          </span>
+          <span style={{ color: "var(--bull)" }}>NX {getNextGainerScore(row).toFixed(0)}</span>
+        </span>
+      ) : (
+        <span className="font-semibold flex items-center gap-1.5">
+          <span
+            className="text-[9px] font-normal"
+            style={{ color: row.price_change_24h_pct >= 0 ? "var(--bull)" : "var(--bear)" }}
+          >
+            {formatPct(row.price_change_24h_pct, 1)}
+          </span>
+          <span style={{ color: isShort ? "var(--bull)" : "var(--bear)" }}>
+            {isShort ? "SQ" : "FL"} {domScore.toFixed(0)}
+          </span>
+        </span>
+      );
 
     return (
       <button
@@ -103,13 +160,8 @@ export function SqueezeScanner({
         </div>
 
         <div className="mt-1 flex items-center justify-between text-[10px] font-mono-num">
-          <span className="text-[var(--text-muted)]">{subtitle}</span>
-          <span
-            className="font-semibold"
-            style={{ color: isShort ? "var(--bull)" : "var(--bear)" }}
-          >
-            {isShort ? "SQ" : "FL"} {domScore.toFixed(0)}
-          </span>
+          <span className="text-[var(--text-muted)] truncate">{subtitle}</span>
+          {rightBadge}
         </div>
       </button>
     );
@@ -151,28 +203,51 @@ export function SqueezeScanner({
           </button>
         )}
 
-        <div className="grid grid-cols-5 gap-0.5 p-0.5 rounded-md panel-subtle text-[10px]">
-          {(
-            [
-              ["TOP", "Top"],
-              ["VOL", "Vol"],
-              ["SHORT", "Short"],
-              ["LONG", "Flush"],
-              ["OI", "OI Δ"],
-            ] as const
-          ).map(([mode, label]) => (
-            <button
-              key={mode}
-              onClick={() => setSortMode(mode)}
-              className={`py-1 rounded font-medium transition cursor-pointer ${
-                sortMode === mode
-                  ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-xs"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="space-y-1">
+          <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded-md panel-subtle text-[10px]">
+            {(
+              [
+                ["TOP", "Top"],
+                ["GAIN", "Top Gainers"],
+                ["NEXT", "Next Gainers"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                onClick={() => setSortMode(mode)}
+                className={`py-1 rounded font-medium transition cursor-pointer ${
+                  sortMode === mode
+                    ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-4 gap-0.5 p-0.5 rounded-md panel-subtle text-[10px]">
+            {(
+              [
+                ["VOL", "Vol"],
+                ["SHORT", "Short"],
+                ["LONG", "Flush"],
+                ["OI", "OI Δ"],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                onClick={() => setSortMode(mode)}
+                className={`py-0.5 rounded font-medium transition cursor-pointer ${
+                  sortMode === mode
+                    ? "bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

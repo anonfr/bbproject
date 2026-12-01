@@ -221,6 +221,7 @@ class BybitLinearClient:
                 open_interest_usd=oi_usd,
                 volume_24h_usd=vol_usd,
                 basis_bps=round(basis_bps, 2),
+                price_change_24h_pct=round(float(t.get("price24hPcnt") or 0) * 100.0, 2),
             )
         return out
 
