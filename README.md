@@ -110,13 +110,13 @@ Both **Short Squeeze Score** (upside forced-buyback risk) and **Long Flush Score
 
 **macOS / Linux:**
 ```bash
-git clone https://github.com/anonfr/bbproject.git && cd bbproject && (cd backend && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && cp .env.example .env) && (cd frontend && npm install && npm run build) && chmod +x scripts/dev.sh && ./scripts/dev.sh
+git clone https://github.com/anonfr/bbproject.git && cd bbproject && (cd backend && $(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3) -m venv .venv && .venv/bin/pip install --upgrade pip && .venv/bin/pip install -r requirements.txt && cp .env.example .env) && (cd frontend && npm install && npm run build) && chmod +x scripts/dev.sh && ./scripts/dev.sh
 ```
 Open **http://localhost:5173** (or **http://localhost:8000**).
 
 **Windows (PowerShell):**
 ```powershell
-git clone https://github.com/anonfr/bbproject.git; cd bbproject; python -m venv backend\.venv; .\backend\.venv\Scripts\pip install -e ".\backend[dev]"; copy backend\.env.example backend\.env; cd frontend; npm install; npm run build; cd ..\backend; .\.venv\Scripts\uvicorn app.main:app --host 0.0.0.0 --port 8000
+git clone https://github.com/anonfr/bbproject.git; cd bbproject; python -m venv backend\.venv; .\backend\.venv\Scripts\python -m pip install --upgrade pip; .\backend\.venv\Scripts\pip install -r backend\requirements.txt; copy backend\.env.example backend\.env; cd frontend; npm install; npm run build; cd ..\backend; .\.venv\Scripts\uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 Open **http://localhost:8000** (serves both the built UI and the API/WebSocket server).
 
@@ -135,9 +135,10 @@ cd bbproject
 macOS / Linux:
 ```bash
 cd backend
-python3 -m venv .venv
+$(command -v python3.13 || command -v python3.12 || command -v python3.11 || command -v python3) -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install --upgrade pip
+pip install -r requirements.txt
 cp .env.example .env
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
@@ -147,7 +148,8 @@ Windows (PowerShell):
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+python -m pip install --upgrade pip
+pip install -r requirements.txt
 copy .env.example .env
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
