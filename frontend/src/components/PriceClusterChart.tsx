@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Maximize2, Minimize2, RotateCcw } from "lucide-react";
+import { Maximize2, Minimize2, RotateCcw, Ruler, X } from "lucide-react";
 import {
   CandlestickSeries,
   ColorType,
@@ -11,6 +11,8 @@ import {
   type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
+  type Logical,
+  type MouseEventParams,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
@@ -60,6 +62,30 @@ const INTERVAL_SECONDS: Record<ChartInterval, number> = {
   "4h": 14400,
   "1d": 86400,
 };
+
+interface MeasurePoint {
+  price: number;
+  logical: number;
+}
+
+interface MeasureBox {
+  a: MeasurePoint;
+  b: MeasurePoint;
+  locked: boolean;
+}
+
+function formatDuration(seconds: number): string {
+  const abs = Math.max(0, Math.round(seconds));
+  if (abs < 3600) return `${Math.round(abs / 60)}m`;
+  const hrs = Math.floor(abs / 3600);
+  if (hrs < 24) {
+    const mins = Math.round((abs % 3600) / 60);
+    return mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`;
+  }
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+}
 
 const MIN_GAP_PCT_BY_TF: Record<ChartInterval, number> = {
   "15m": 1.4,
@@ -147,6 +173,28 @@ export function PriceClusterChart({
   const liveCandleRef = useRef<CandleBar | null>(liveCandle);
   liveCandleRef.current = liveCandle;
   const [venueScope, setVenueScope] = useState<VenueScope>("combined");
+  const [measureMode, setMeasureMode] = useState(false);
+  const measureModeRef = useRef(measureMode);
+  measureModeRef.current = measureMode;
+  const [measureBox, setMeasureBox] = useState<MeasureBox | null>(null);
+  const measureBoxRef = useRef<MeasureBox | null>(measureBox);
+  measureBoxRef.current = measureBox;
+  const [layoutTick, setLayoutTick] = useState(0);
+
+  useEffect(() => {
+    setMeasureBox(null);
+  }, [symbol, interval]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && (measureBoxRef.current || measureModeRef.current)) {
+        setMeasureBox(null);
+        setMeasureMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const venueStats = useMemo(() => {
     const cexVenues = venues.filter((v) => v.venue !== "hyperliquid");
@@ -299,10 +347,44 @@ export function PriceClusterChart({
           height: entry.contentRect.height,
         });
       }
+      if (measureBoxRef.current) setLayoutTick((t) => t + 1);
     });
     ro.observe(el);
 
+    const onChartClick = (param: MouseEventParams<Time>) => {
+      const shiftHeld = Boolean(param.sourceEvent?.shiftKey);
+      if (!measureModeRef.current && !shiftHeld) return;
+      if (!param.point || param.logical === undefined) return;
+      const px = candleSeries.coordinateToPrice(param.point.y);
+      if (px === null) return;
+      const pt: MeasurePoint = { price: Number(px), logical: Number(param.logical) };
+      setMeasureBox((prev) => {
+        if (!prev || prev.locked) return { a: pt, b: pt, locked: false };
+        return { a: prev.a, b: pt, locked: true };
+      });
+    };
+
+    const onCrosshairMove = (param: MouseEventParams<Time>) => {
+      if (!measureBoxRef.current || measureBoxRef.current.locked) return;
+      if (!param.point || param.logical === undefined) return;
+      const px = candleSeries.coordinateToPrice(param.point.y);
+      if (px === null) return;
+      const pt: MeasurePoint = { price: Number(px), logical: Number(param.logical) };
+      setMeasureBox((prev) => (prev && !prev.locked ? { ...prev, b: pt } : prev));
+    };
+
+    const onRangeChange = () => {
+      if (measureBoxRef.current) setLayoutTick((t) => t + 1);
+    };
+
+    chart.subscribeClick(onChartClick);
+    chart.subscribeCrosshairMove(onCrosshairMove);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRangeChange);
+
     return () => {
+      chart.unsubscribeClick(onChartClick);
+      chart.unsubscribeCrosshairMove(onCrosshairMove);
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRangeChange);
       ro.disconnect();
       markersApi.detach();
       markersApiRef.current = null;
@@ -514,6 +596,56 @@ export function PriceClusterChart({
 
   const headerPrice = livePrice ?? liveCandle?.close ?? (candles.length > 0 ? candles[candles.length - 1].close : null);
 
+  const measureOverlay = useMemo(() => {
+    void layoutTick;
+    if (!measureBox) return null;
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    const el = containerRef.current;
+    if (!chart || !series || !el) return null;
+
+    const x1 = chart.timeScale().logicalToCoordinate(measureBox.a.logical as Logical);
+    const x2 = chart.timeScale().logicalToCoordinate(measureBox.b.logical as Logical);
+    const y1 = series.priceToCoordinate(measureBox.a.price);
+    const y2 = series.priceToCoordinate(measureBox.b.price);
+    if (x1 === null || x2 === null || y1 === null || y2 === null) return null;
+
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
+    const width = Math.max(2, Math.abs(x2 - x1));
+    const height = Math.max(2, Math.abs(y2 - y1));
+    const delta = measureBox.b.price - measureBox.a.price;
+    const pct = measureBox.a.price > 0 ? (delta / measureBox.a.price) * 100 : 0;
+    const barsCount = Math.round(Math.abs(measureBox.b.logical - measureBox.a.logical));
+    const duration = formatDuration(barsCount * INTERVAL_SECONDS[interval]);
+    const isUp = delta >= 0;
+
+    const maxW = Math.max(220, el.clientWidth - 90);
+    const pillLeft = Math.max(8, Math.min(left + width / 2 - 90, maxW - 190));
+    const pillTop = isUp
+      ? Math.max(8, top - 34)
+      : Math.min(Math.max(8, el.clientHeight - 54), top + height + 8);
+
+    return {
+      left,
+      top,
+      width,
+      height,
+      x1,
+      y1,
+      x2,
+      y2,
+      delta,
+      pct,
+      barsCount,
+      duration,
+      isUp,
+      locked: measureBox.locked,
+      pillLeft,
+      pillTop,
+    };
+  }, [measureBox, layoutTick, interval, theme]);
+
   return (
     <div className="panel overflow-hidden flex flex-col">
       <div className="px-4 py-2.5 hairline-b flex flex-wrap items-center justify-between gap-2.5">
@@ -621,6 +753,24 @@ export function PriceClusterChart({
           </div>
 
           <button
+            onClick={() => {
+              setMeasureMode((m) => {
+                if (m) setMeasureBox(null);
+                return !m;
+              });
+            }}
+            className={`panel-subtle flex items-center gap-1 px-2 py-1 rounded-md text-[11px] transition cursor-pointer ${
+              measureMode
+                ? "bg-[var(--text-primary)] text-[var(--bg-panel)] font-medium"
+                : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+            }`}
+            title="Measure price & bar range (click 2 points, or Shift+Click anytime; Esc to clear)"
+          >
+            <Ruler className="w-3 h-3" />
+            <span>Measure</span>
+          </button>
+
+          <button
             onClick={() => zoomBars(160)}
             className="panel-subtle hover:bg-[var(--bg-hover)] p-1.5 rounded-md text-[var(--text-secondary)] cursor-pointer"
             title="Reset zoom"
@@ -686,8 +836,75 @@ export function PriceClusterChart({
       <div className="relative">
         <div
           ref={containerRef}
-          className={`w-full transition-all ${expanded ? "h-[600px]" : "h-[490px]"}`}
+          className={`w-full transition-all ${expanded ? "h-[600px]" : "h-[490px]"} ${
+            measureMode ? "cursor-crosshair" : ""
+          }`}
         />
+        {measureOverlay && (
+          <div className="absolute inset-0 pointer-events-none overflow-hidden">
+            <div
+              className="absolute border"
+              style={{
+                left: measureOverlay.left,
+                top: measureOverlay.top,
+                width: measureOverlay.width,
+                height: measureOverlay.height,
+                backgroundColor: measureOverlay.isUp
+                  ? "rgba(16, 185, 129, 0.14)"
+                  : "rgba(244, 63, 94, 0.14)",
+                borderColor: measureOverlay.isUp ? "var(--bull)" : "var(--bear)",
+              }}
+            />
+            <div
+              className="absolute w-2 h-2 rounded-full -translate-x-1 -translate-y-1"
+              style={{
+                left: measureOverlay.x1,
+                top: measureOverlay.y1,
+                backgroundColor: measureOverlay.isUp ? "var(--bull)" : "var(--bear)",
+              }}
+            />
+            <div
+              className="absolute w-2 h-2 rounded-full -translate-x-1 -translate-y-1"
+              style={{
+                left: measureOverlay.x2,
+                top: measureOverlay.y2,
+                backgroundColor: measureOverlay.isUp ? "var(--bull)" : "var(--bear)",
+              }}
+            />
+            <div
+              className="absolute pointer-events-auto flex items-center gap-2 px-2.5 py-1 rounded-md shadow-md text-[11px] font-mono-num border"
+              style={{
+                left: measureOverlay.pillLeft,
+                top: measureOverlay.pillTop,
+                backgroundColor: "var(--bg-panel)",
+                borderColor: measureOverlay.isUp ? "var(--bull)" : "var(--bear)",
+                color: "var(--text-primary)",
+              }}
+            >
+              <span
+                className="font-semibold"
+                style={{ color: measureOverlay.isUp ? "var(--bull)" : "var(--bear)" }}
+              >
+                {measureOverlay.delta >= 0 ? "+" : "-"}
+                {formatPrice(Math.abs(measureOverlay.delta))} ({measureOverlay.pct >= 0 ? "+" : ""}
+                {measureOverlay.pct.toFixed(2)}%)
+              </span>
+              <span className="text-[var(--text-muted)]">
+                · {measureOverlay.barsCount} bars · {measureOverlay.duration}
+              </span>
+              {measureOverlay.locked && (
+                <button
+                  type="button"
+                  onClick={() => setMeasureBox(null)}
+                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer ml-0.5"
+                  title="Clear measurement (Esc)"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {candles.length === 0 && !loading && (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-[var(--text-muted)]">
             No OHLCV feed available for this symbol
