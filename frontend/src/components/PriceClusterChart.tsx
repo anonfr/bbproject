@@ -12,7 +12,6 @@ import {
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type Logical,
-  type MouseEventParams,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
@@ -179,7 +178,22 @@ export function PriceClusterChart({
   const [measureBox, setMeasureBox] = useState<MeasureBox | null>(null);
   const measureBoxRef = useRef<MeasureBox | null>(measureBox);
   measureBoxRef.current = measureBox;
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
   const [layoutTick, setLayoutTick] = useState(0);
+
+  const clientToMeasurePoint = (clientX: number, clientY: number): MeasurePoint | null => {
+    const el = containerRef.current;
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!el || !chart || !series) return null;
+    const rect = el.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const logical = chart.timeScale().coordinateToLogical(x);
+    const price = series.coordinateToPrice(y);
+    if (logical === null || price === null) return null;
+    return { price: Number(price), logical: Number(logical) };
+  };
 
   useEffect(() => {
     setMeasureBox(null);
@@ -351,39 +365,13 @@ export function PriceClusterChart({
     });
     ro.observe(el);
 
-    const onChartClick = (param: MouseEventParams<Time>) => {
-      const shiftHeld = Boolean(param.sourceEvent?.shiftKey);
-      if (!measureModeRef.current && !shiftHeld) return;
-      if (!param.point || param.logical === undefined) return;
-      const px = candleSeries.coordinateToPrice(param.point.y);
-      if (px === null) return;
-      const pt: MeasurePoint = { price: Number(px), logical: Number(param.logical) };
-      setMeasureBox((prev) => {
-        if (!prev || prev.locked) return { a: pt, b: pt, locked: false };
-        return { a: prev.a, b: pt, locked: true };
-      });
-    };
-
-    const onCrosshairMove = (param: MouseEventParams<Time>) => {
-      if (!measureBoxRef.current || measureBoxRef.current.locked) return;
-      if (!param.point || param.logical === undefined) return;
-      const px = candleSeries.coordinateToPrice(param.point.y);
-      if (px === null) return;
-      const pt: MeasurePoint = { price: Number(px), logical: Number(param.logical) };
-      setMeasureBox((prev) => (prev && !prev.locked ? { ...prev, b: pt } : prev));
-    };
-
     const onRangeChange = () => {
       if (measureBoxRef.current) setLayoutTick((t) => t + 1);
     };
 
-    chart.subscribeClick(onChartClick);
-    chart.subscribeCrosshairMove(onCrosshairMove);
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRangeChange);
 
     return () => {
-      chart.unsubscribeClick(onChartClick);
-      chart.unsubscribeCrosshairMove(onCrosshairMove);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRangeChange);
       ro.disconnect();
       markersApi.detach();
@@ -755,8 +743,14 @@ export function PriceClusterChart({
           <button
             onClick={() => {
               setMeasureMode((m) => {
-                if (m) setMeasureBox(null);
-                return !m;
+                const next = !m;
+                if (next) {
+                  setMeasureBox(null);
+                  dragOriginRef.current = null;
+                } else if (measureBoxRef.current && !measureBoxRef.current.locked) {
+                  setMeasureBox(null);
+                }
+                return next;
               });
             }}
             className={`panel-subtle flex items-center gap-1 px-2 py-1 rounded-md text-[11px] transition cursor-pointer ${
@@ -764,7 +758,7 @@ export function PriceClusterChart({
                 ? "bg-[var(--text-primary)] text-[var(--bg-panel)] font-medium"
                 : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
             }`}
-            title="Measure price & bar range (click 2 points, or Shift+Click anytime; Esc to clear)"
+            title="Click & drag (or click 2 points) to measure price, %, and bars (Esc to clear)"
           >
             <Ruler className="w-3 h-3" />
             <span>Measure</span>
@@ -836,12 +830,47 @@ export function PriceClusterChart({
       <div className="relative">
         <div
           ref={containerRef}
-          className={`w-full transition-all ${expanded ? "h-[600px]" : "h-[490px]"} ${
-            measureMode ? "cursor-crosshair" : ""
-          }`}
+          className={`w-full transition-all ${expanded ? "h-[600px]" : "h-[490px]"}`}
         />
+        {measureMode && (
+          <div
+            className="absolute inset-0 z-10 cursor-crosshair touch-none"
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              const pt = clientToMeasurePoint(e.clientX, e.clientY);
+              if (!pt) return;
+              dragOriginRef.current = { x: e.clientX, y: e.clientY };
+              if (!measureBoxRef.current || measureBoxRef.current.locked) {
+                setMeasureBox({ a: pt, b: pt, locked: false });
+              } else {
+                setMeasureBox({ a: measureBoxRef.current.a, b: pt, locked: true });
+                setMeasureMode(false);
+                dragOriginRef.current = null;
+              }
+            }}
+            onPointerMove={(e) => {
+              const cur = measureBoxRef.current;
+              if (!cur || cur.locked) return;
+              const pt = clientToMeasurePoint(e.clientX, e.clientY);
+              if (!pt) return;
+              setMeasureBox({ a: cur.a, b: pt, locked: false });
+            }}
+            onPointerUp={(e) => {
+              const origin = dragOriginRef.current;
+              const cur = measureBoxRef.current;
+              dragOriginRef.current = null;
+              if (!origin || !cur || cur.locked) return;
+              const dist = Math.hypot(e.clientX - origin.x, e.clientY - origin.y);
+              if (dist >= 6) {
+                const pt = clientToMeasurePoint(e.clientX, e.clientY) ?? cur.b;
+                setMeasureBox({ a: cur.a, b: pt, locked: true });
+                setMeasureMode(false);
+              }
+            }}
+          />
+        )}
         {measureOverlay && (
-          <div className="absolute inset-0 pointer-events-none overflow-hidden">
+          <div className="absolute inset-0 z-20 pointer-events-none overflow-hidden">
             <div
               className="absolute border"
               style={{
